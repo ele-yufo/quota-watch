@@ -19,6 +19,7 @@ export { antigravityProvider } from './antigravity.js';
 export { glmCnProvider } from './glm-cn.js';
 export { copilotProvider } from './copilot.js';
 export { grokProvider } from './grok.js';
+export { commandcodeProvider } from './commandcode.js';
 export { deepseekProvider } from './deepseek.js';
 export { openrouterProvider } from './openrouter.js';
 export { aihubmixProvider } from './aihubmix.js';

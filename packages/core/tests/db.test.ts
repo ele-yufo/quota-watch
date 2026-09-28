@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { QuotaDB, sortSnapshotsForDisplay } from "../src/db.js";
-import type { ProviderConfig, UsageSnapshot } from "../src/db.js";
+import type { LatestSnapshot, ProviderConfig, UsageSnapshot } from "../src/db.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { unlinkSync, existsSync } from "node:fs";
@@ -243,6 +243,7 @@ describe("sortSnapshotsForDisplay", () => {
       row("glm-cn", "GLM CN", "session"),
       row("claude", "Claude Code", "session"),
       row("codex", "OpenAI Codex", "session"),
+      row("commandcode", "Command Code", "session"),
     ];
     expect(sortSnapshotsForDisplay(rows).map((r) => r.displayName)).toEqual([
       "Claude Code",
@@ -250,6 +251,7 @@ describe("sortSnapshotsForDisplay", () => {
       "GLM CN",
       "Kimi",
       "Grok",
+      "Command Code",
       "AIHubMix",
     ]);
   });

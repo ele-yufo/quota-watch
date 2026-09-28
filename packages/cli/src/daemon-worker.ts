@@ -26,6 +26,7 @@ import {
   kimiProvider,
   antigravityProvider,
   grokProvider,
+  commandcodeProvider,
   deepseekProvider,
   openrouterProvider,
   aihubmixProvider,
@@ -108,6 +109,7 @@ async function main(): Promise<void> {
   registry.register(glmCnProvider);
   registry.register(copilotProvider);
   registry.register(grokProvider);
+  registry.register(commandcodeProvider);
   registry.register(deepseekProvider);
   registry.register(openrouterProvider);
   registry.register(aihubmixProvider);

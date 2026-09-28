@@ -109,6 +109,16 @@ export const PROVIDER_AUTH_META: ProviderAuthMeta[] = [
     cliLoginHint: "登录一次官方 Grok CLI：`grok login`（或 cliproxyapi 的 xai 登录）",
   },
   {
+    slug: "commandcode",
+    displayName: "Command Code",
+    authKind: "api-key",
+    envVar: "COMMANDCODE_API_KEY",
+    displayPriority: -5,
+    fields: [
+      { key: "apiKey", label: "API Key", hint: "commandcode.ai → Studio → API key（user_ 开头；本机 ~/.shell_env 有 COMMANDCODE_API_KEY 可一键导入）" },
+    ],
+  },
+  {
     slug: "deepseek",
     displayName: "DeepSeek",
     authKind: "api-key",
