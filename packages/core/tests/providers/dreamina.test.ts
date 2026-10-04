@@ -1,0 +1,195 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import type { ProviderConfig } from '../../src/types.js';
+
+vi.mock('node:child_process', async (importOriginal) => ({
+  ...(await importOriginal()),
+  execFile: vi.fn(),
+}));
+vi.mock('node:fs', async (importOriginal) => ({
+  ...(await importOriginal()),
+  existsSync: vi.fn(() => true),
+}));
+
+const { dreaminaProvider, parseCreditOutput } = await import(
+  '../../src/providers/dreamina.js'
+);
+const { execFile } = await import('node:child_process');
+const { existsSync } = await import('node:fs');
+
+const execFileMock = vi.mocked(execFile);
+const existsSyncMock = vi.mocked(existsSync);
+
+// util.promisify's default wrapper resolves via the trailing callback only —
+// mockResolvedValue would leave it pending forever. Mock in callback style.
+function mockCliOk(stdout: string): void {
+  execFileMock.mockImplementation(((...args: unknown[]) => {
+    const cb = args[args.length - 1] as (
+      err: Error | null,
+      out: { stdout: string; stderr: string },
+    ) => void;
+    cb(null, { stdout, stderr: '' });
+  }) as never);
+}
+
+function mockCliFail(err: Error & { stderr?: string; killed?: boolean }): void {
+  execFileMock.mockImplementation(((...args: unknown[]) => {
+    const cb = args[args.length - 1] as (err: Error | null) => void;
+    cb(err);
+  }) as never);
+}
+
+function makeConfig(overrides?: Partial<ProviderConfig>): ProviderConfig {
+  return {
+    id: 'dreamina-main',
+    provider: 'dreamina',
+    displayName: 'Dreamina',
+    credentials: { cliPath: '/fake/dreamina' },
+    enabled: true,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    ...overrides,
+  };
+}
+
+// Real `dreamina user_credit` output shape (verified live 2026-10).
+const REAL_OUTPUT = JSON.stringify({
+  total_credit: 5420,
+  user_id: 1241768142318636,
+  user_name: '',
+  vip_level: 'maestro',
+});
+
+describe('parseCreditOutput', () => {
+  it('parses the real CLI output', () => {
+    expect(parseCreditOutput(REAL_OUTPUT)).toEqual({
+      totalCredit: 5420,
+      vipLevel: 'maestro',
+    });
+  });
+
+  it('skips hint lines wrapped around the JSON', () => {
+    expect(parseCreditOutput(`Tips: run dreamina login\n${REAL_OUTPUT}\nDone`)).toEqual({
+      totalCredit: 5420,
+      vipLevel: 'maestro',
+    });
+  });
+
+  it('rejects missing, null, or negative balances (no fake bankrupt)', () => {
+    expect(parseCreditOutput(JSON.stringify({ vip_level: 'maestro' }))).toBeNull();
+    expect(parseCreditOutput(JSON.stringify({ total_credit: null }))).toBeNull();
+    expect(parseCreditOutput(JSON.stringify({ total_credit: -5 }))).toBeNull();
+  });
+
+  it('rejects non-JSON output', () => {
+    expect(parseCreditOutput('dreamina: command not found')).toBeNull();
+    expect(parseCreditOutput('')).toBeNull();
+  });
+
+  it('maps an empty vip_level to null', () => {
+    expect(parseCreditOutput(JSON.stringify({ total_credit: 10, vip_level: '' }))).toEqual({
+      totalCredit: 10,
+      vipLevel: null,
+    });
+  });
+});
+
+describe('dreaminaProvider', () => {
+  beforeEach(() => {
+    execFileMock.mockReset();
+    existsSyncMock.mockReset().mockReturnValue(true);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('has correct id and displayName', () => {
+    expect(dreaminaProvider.id).toBe('dreamina');
+    expect(dreaminaProvider.displayName).toBe('Dreamina');
+  });
+
+  it('returns not_configured when the CLI binary is missing', async () => {
+    existsSyncMock.mockReturnValue(false);
+    const result = await dreaminaProvider.fetchQuota(makeConfig({ credentials: {} }));
+    expect(result.status).toBe('not_configured');
+    expect(result.error).toContain('not found');
+  });
+
+  it('maps the CLI balance into a balance-kind window with the vip plan label', async () => {
+    mockCliOk(REAL_OUTPUT);
+
+    const result = await dreaminaProvider.fetchQuota(makeConfig());
+    expect(result.status).toBe('ok');
+    expect(result.plan).toBe('maestro');
+    expect(result.windows).toEqual([
+      {
+        name: 'balance (credits)',
+        kind: 'balance',
+        used: 0,
+        total: 5420,
+        unit: 'credits',
+        remaining: 5420,
+        remainingPct: 100,
+        resetAt: null,
+        unlimited: false,
+      },
+    ]);
+    expect(execFileMock).toHaveBeenCalledWith(
+      '/fake/dreamina',
+      ['user_credit'],
+      expect.objectContaining({ timeout: 15_000 }),
+      expect.any(Function),
+    );
+  });
+
+  it('falls back to a generic plan label when vip_level is absent', async () => {
+    mockCliOk(JSON.stringify({ total_credit: 3 }));
+
+    const result = await dreaminaProvider.fetchQuota(makeConfig());
+    expect(result.status).toBe('ok');
+    expect(result.plan).toBe('Dreamina');
+  });
+
+  it('maps a login failure on stderr to auth_expired', async () => {
+    mockCliFail(
+      Object.assign(new Error('Command failed: dreamina user_credit'), {
+        stderr: 'Error: not logged in, run dreamina login',
+        killed: false,
+      }),
+    );
+
+    const result = await dreaminaProvider.fetchQuota(makeConfig());
+    expect(result.status).toBe('auth_expired');
+  });
+
+  it('maps a killed process to a timeout error, not auth_expired', async () => {
+    mockCliFail(Object.assign(new Error('spawn ETIMEDOUT'), { killed: true }));
+
+    const result = await dreaminaProvider.fetchQuota(makeConfig());
+    expect(result.status).toBe('error');
+    expect(result.error).toContain('timed out');
+  });
+
+  it('classifies by process end, not leftover stderr: killed + login text stays a timeout', async () => {
+    // A hang after printing a login diagnostic is a timeout — the stderr
+    // keywords must not flip it to auth_expired.
+    mockCliFail(
+      Object.assign(new Error('Command killed'), {
+        stderr: 'hint: token refresh pending, please login',
+        killed: true,
+      }),
+    );
+
+    const result = await dreaminaProvider.fetchQuota(makeConfig());
+    expect(result.status).toBe('error');
+    expect(result.error).toContain('timed out');
+  });
+
+  it('errors when the CLI output has no parseable balance', async () => {
+    mockCliOk('flag provided but not defined');
+
+    const result = await dreaminaProvider.fetchQuota(makeConfig());
+    expect(result.status).toBe('error');
+    expect(result.error).toContain('no parseable credit balance');
+  });
+});

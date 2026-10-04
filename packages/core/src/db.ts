@@ -28,14 +28,19 @@ export interface LatestSnapshot {
 // Within a tier: PROVIDER_AUTH_META displayPriority (lower first), then name —
 // the explicit -50..-10 chain pins the user's preferred order
 // (Claude → Codex → GLM → Kimi → Grok); unprioritized providers follow alphabetically.
+// A NEGATIVE displayPriority overrides the balance sink: a pinned balance row
+// (Dreamina's VIP credits, -1) stays above the pay-as-you-go block instead of
+// dropping below every progress-bar provider.
 const DISPLAY_PRIORITY = new Map(
   PROVIDER_AUTH_META.map((m) => [m.slug, m.displayPriority ?? 0]),
 );
 
 export function sortSnapshotsForDisplay(rows: LatestSnapshot[]): LatestSnapshot[] {
+  const sinks = (r: LatestSnapshot): number =>
+    r.windowKind === "balance" && (DISPLAY_PRIORITY.get(r.providerType) ?? 0) >= 0 ? 1 : 0;
   return rows.slice().sort(
     (a, b) =>
-      (a.windowKind === "balance" ? 1 : 0) - (b.windowKind === "balance" ? 1 : 0) ||
+      sinks(a) - sinks(b) ||
       (DISPLAY_PRIORITY.get(a.providerType) ?? 0) - (DISPLAY_PRIORITY.get(b.providerType) ?? 0) ||
       a.displayName.localeCompare(b.displayName) ||
       a.windowName.localeCompare(b.windowName),
@@ -45,7 +50,16 @@ export function sortSnapshotsForDisplay(rows: LatestSnapshot[]): LatestSnapshot[
 /** 0 = has progress-bar windows, 1 = balance-only, 2 = no snapshots yet. */
 export function providerDisplayTier(snaps: LatestSnapshot[]): number {
   if (snaps.length === 0) return 2;
-  return snaps.some((s) => s.windowKind !== "balance") ? 0 : 1;
+  // A pinned balance-only provider (negative priority, e.g. Dreamina -1)
+  // counts as tier 0 — the same exception as sortSnapshotsForDisplay's
+  // sinks(), so every surface agrees on where the pinned block sits instead
+  // of the snapshot sort floating it while the provider tier keeps it down.
+  const pinned =
+    snaps.some(
+      (s) =>
+        s.windowKind === "balance" && (DISPLAY_PRIORITY.get(s.providerType) ?? 0) < 0,
+    );
+  return pinned || snaps.some((s) => s.windowKind !== "balance") ? 0 : 1;
 }
 
 // ── Versioned migrations (PRAGMA user_version) ──────────────────────────

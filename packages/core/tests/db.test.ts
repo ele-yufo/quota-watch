@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { QuotaDB, sortSnapshotsForDisplay } from "../src/db.js";
+import { QuotaDB, sortSnapshotsForDisplay, providerDisplayTier } from "../src/db.js";
 import type { LatestSnapshot, ProviderConfig, UsageSnapshot } from "../src/db.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -244,6 +244,7 @@ describe("sortSnapshotsForDisplay", () => {
       row("claude", "Claude Code", "session"),
       row("codex", "OpenAI Codex", "session"),
       row("commandcode", "Command Code", "session"),
+      row("dreamina", "Dreamina", "balance"),
     ];
     expect(sortSnapshotsForDisplay(rows).map((r) => r.displayName)).toEqual([
       "Claude Code",
@@ -252,7 +253,41 @@ describe("sortSnapshotsForDisplay", () => {
       "Kimi",
       "Grok",
       "Command Code",
+      "Dreamina",
       "AIHubMix",
     ]);
+  });
+
+  it("keeps a pinned balance row (negative priority) above the PAYG block", () => {
+    // Dreamina's VIP credits are a pinned balance (-1): it must NOT sink below
+    // the progress-bar providers, only below unpinned balances' superiors.
+    const rows = [
+      row("aihubmix", "AIHubMix", "balance"),
+      row("deepseek", "DeepSeek", "balance"),
+      row("dreamina", "Dreamina", "balance"),
+      row("claude", "Claude Code", "session"),
+    ];
+    expect(sortSnapshotsForDisplay(rows).map((r) => r.displayName)).toEqual([
+      "Claude Code",
+      "Dreamina",
+      "AIHubMix",
+      "DeepSeek",
+    ]);
+  });
+
+  it("providerDisplayTier: a pinned balance-only provider ranks with progress-bar providers", () => {
+    // Same exception as the snapshot sort — otherwise the /quota provider
+    // tiers keep Dreamina below Antigravity while the snapshot sort floats it,
+    // and the two surfaces disagree.
+    expect(providerDisplayTier([])).toBe(2);
+    expect(providerDisplayTier([row("aihubmix", "AIHubMix", "balance")])).toBe(1);
+    expect(providerDisplayTier([row("dreamina", "Dreamina", "balance")])).toBe(0);
+    expect(providerDisplayTier([row("claude", "Claude Code", "session")])).toBe(0);
+    expect(
+      providerDisplayTier([
+        row("dreamina", "Dreamina", "balance"),
+        row("claude", "Claude Code", "session"),
+      ]),
+    ).toBe(0);
   });
 });

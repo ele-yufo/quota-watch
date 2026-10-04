@@ -19,7 +19,7 @@ export interface ProviderAuthMeta {
   displayName: string;
   authKind: AuthKind;
   /** for oauth-file: which CLI credential file holds the tokens */
-  cliSource?: "claude-cli" | "codex-cli" | "antigravity-cli" | "grok-cli";
+  cliSource?: "claude-cli" | "codex-cli" | "antigravity-cli" | "grok-cli" | "dreamina-cli";
   /** for oauth-file: how the user creates that file if it's missing */
   cliLoginHint?: string;
   /** for api-key: the credential fields the adapter reads (1..n) */
@@ -117,6 +117,17 @@ export const PROVIDER_AUTH_META: ProviderAuthMeta[] = [
     fields: [
       { key: "apiKey", label: "API Key", hint: "commandcode.ai → Studio → API key（user_ 开头；本机 ~/.shell_env 有 COMMANDCODE_API_KEY 可一键导入）" },
     ],
+  },
+  {
+    // Official dreamina CLI: the credit API needs request signing only the
+    // binary implements, so the adapter shells out to `dreamina user_credit`
+    // and reuses the CLI's own OAuth login state (no credential fields).
+    slug: "dreamina",
+    displayName: "Dreamina",
+    authKind: "oauth-file",
+    displayPriority: -1,
+    cliSource: "dreamina-cli",
+    cliLoginHint: "登录一次官方 CLI：`dreamina login`（配额查询直接复用 CLI 登录态）",
   },
   {
     slug: "deepseek",

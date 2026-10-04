@@ -7,7 +7,7 @@
 **Local-first quota monitoring for your AI coding subscriptions.**
 
 See how much of each plan you've burned — and how long until it resets — across
-Claude Code, Codex, GLM, OpenCode Go, Kimi, Antigravity, Command Code and more.
+Claude Code, Codex, GLM, OpenCode Go, Kimi, Antigravity, Command Code, Dreamina and more.
 In your browser, and in your agent harness over MCP.
 No cloud, no telemetry — your tokens never leave your machine.
 
@@ -30,7 +30,7 @@ shows you — everywhere you look — exactly how much is left and when it reset
 
 ## Highlights
 
-- 🛰 **12 providers, natively integrated** — Claude Code, Codex (your ChatGPT plan's Codex quota), GLM, OpenCode Go, Kimi, Antigravity, Grok, Command Code, plus pay-as-you-go balances from DeepSeek, OpenRouter, AIHubMix and OrcaRouter. Direct HTTP clients; no shelling out to community tools. GitHub Copilot is on the roadmap.
+- 🛰 **13 providers, natively integrated** — Claude Code, Codex (your ChatGPT plan's Codex quota), GLM, OpenCode Go, Kimi, Antigravity, Grok, Command Code, plus balances from Dreamina (即梦 credits) and pay-as-you-go DeepSeek, OpenRouter, AIHubMix and OrcaRouter. Direct HTTP clients; no shelling out to community tools. GitHub Copilot is on the roadmap.
 - ⚡ **Near-realtime** — ~10 s when usage is moving, backing off when idle. GLM tips over its cap and you see it in seconds, not half an hour.
 - 🧭 **One unified model** — every quota window carries a *kind* (session · day · week · month · balance), so `5h`, `7d` and `1mo` always read the same order across every surface.
 - 🔀 **Per-provider on/off switch** — pause a subscription and it stops polling *and* disappears from the dashboard; resume it any time from the setup page.
@@ -131,6 +131,7 @@ security notes.
 | Antigravity | 5h + weekly Gemini pool, 5h + weekly Claude+GPT pool | LOCAL first: reads the running IDE's language server (Connect RPC, no credentials) via `RetrieveUserQuotaSummary` — the same data the IDE's own quota UI shows; falls back to the `antigravity-usage` CLI token store (5h only) |
 | Grok | monthly credits | reuses the xAI OAuth store shared by `grok login` / cliproxyapi (`~/.cli-proxy-api/xai-*.json`), auto-refresh |
 | Command Code | 5h session, 7d weekly, 1mo monthly (credits) | GOAT/Pro/Max plan API key (`user_…`); read live from `$COMMANDCODE_API_KEY` in `~/.shell_env` each poll (DB value is fallback) |
+| Dreamina | credit balance (+ VIP tier label) | reuses the official `dreamina` CLI's own OAuth login state — the credit API needs request signing only the binary implements, so the adapter runs `dreamina user_credit` (signed HTTP reimplementation is not viable) |
 | DeepSeek | account balance (CNY/USD) | pay-as-you-go API key; read live from `$DEEPSEEK_API_KEY` in `~/.shell_env` each poll (DB value is fallback) |
 | OpenRouter | lifetime credits vs usage | pay-as-you-go API key; read live from `$OPENROUTER_API_KEY` in `~/.shell_env` each poll (DB value is fallback) |
 | AIHubMix | account balance (USD) | Manage Key (系统访问令牌) from console.aihubmix.com → settings — the sk- inference key cannot read balances |
