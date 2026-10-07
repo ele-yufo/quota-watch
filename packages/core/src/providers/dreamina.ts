@@ -67,6 +67,42 @@ export function parseCreditOutput(stdout: string): DreaminaCredit | null {
   return { totalCredit, vipLevel };
 }
 
+// ── False-zero guard ───────────────────────────────────────────────────
+// Observed live (2026-10): the credit API intermittently returns
+// total_credit = 0 for a single poll and the real balance on the next
+// (~60s later) — dozens of `0 → previous value` pairs in the snapshot
+// history, one flicker to "bankrupt" on the dashboard each time. When a
+// zero follows a remembered non-zero balance, substitute that last-known
+// value once: the scheduler's change-only DB write turns it into a no-op
+// row, so the false zero never lands. A zero that persists across
+// consecutive polls is genuine and is written one poll late — you cannot
+// spend below zero anyway. Keyed by provider config id.
+const lastNonZeroCredit = new Map<string, number>();
+const heldZero = new Set<string>();
+
+function guardFalseZero(configId: string, credit: DreaminaCredit): DreaminaCredit {
+  if (credit.totalCredit > 0) {
+    lastNonZeroCredit.set(configId, credit.totalCredit);
+    heldZero.delete(configId);
+    return credit;
+  }
+  const prev = lastNonZeroCredit.get(configId);
+  if (prev !== undefined && prev > 0 && !heldZero.has(configId)) {
+    heldZero.add(configId);
+    return { ...credit, totalCredit: prev };
+  }
+  // Persistent zero (or no history) — accept it, and keep the hold marker:
+  // clearing it here would make the NEXT zero read as fresh again and bounce
+  // a genuinely-empty account between 0 and the stale balance forever.
+  return credit;
+}
+
+/** Reset the false-zero guard state — useful for tests. */
+export function _resetCreditGuard(): void {
+  lastNonZeroCredit.clear();
+  heldZero.clear();
+}
+
 // execFile rejects on non-zero exit with the message on stderr; the CLI's
 // logged-out failures name login/token. Anything matching is auth death,
 // everything else (including timeout) is a plain error.
@@ -143,18 +179,19 @@ export const dreaminaProvider: ProviderAdapter = {
         'no parseable credit balance in dreamina user_credit output',
       );
     }
+    const guarded = guardFalseZero(config.id, credit);
 
     const window: QuotaWindow = {
       name: 'balance (credits)',
       kind: 'balance',
       used: 0,
-      total: credit.totalCredit,
+      total: guarded.totalCredit,
       unit: 'credits',
-      remaining: credit.totalCredit,
+      remaining: guarded.totalCredit,
       remainingPct: 100,
       resetAt: null,
       unlimited: false,
     };
-    return quotaOk('dreamina', config.id, credit.vipLevel ?? 'Dreamina', [window]);
+    return quotaOk('dreamina', config.id, guarded.vipLevel ?? 'Dreamina', [window]);
   },
 };

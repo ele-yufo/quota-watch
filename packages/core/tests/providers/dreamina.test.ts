@@ -10,7 +10,7 @@ vi.mock('node:fs', async (importOriginal) => ({
   existsSync: vi.fn(() => true),
 }));
 
-const { dreaminaProvider, parseCreditOutput } = await import(
+const { dreaminaProvider, parseCreditOutput, _resetCreditGuard } = await import(
   '../../src/providers/dreamina.js'
 );
 const { execFile } = await import('node:child_process');
@@ -97,6 +97,7 @@ describe('dreaminaProvider', () => {
   beforeEach(() => {
     execFileMock.mockReset();
     existsSyncMock.mockReset().mockReturnValue(true);
+    _resetCreditGuard();
   });
 
   afterEach(() => {
@@ -191,5 +192,45 @@ describe('dreaminaProvider', () => {
     const result = await dreaminaProvider.fetchQuota(makeConfig());
     expect(result.status).toBe('error');
     expect(result.error).toContain('no parseable credit balance');
+  });
+
+  // ── False-zero guard ────────────────────────────────────────────────
+  // Live pattern (2026-10): total_credit=0 for one poll, real value on the
+  // next — must never land in the DB as a balance flicker.
+
+  const ZERO_OUTPUT = JSON.stringify({
+    total_credit: 0,
+    user_id: 1241768142318636,
+    user_name: '',
+    vip_level: 'maestro',
+  });
+  const cliOutput = (n: number) =>
+    JSON.stringify({ total_credit: n, user_id: 1, user_name: '', vip_level: 'maestro' });
+  const balanceOf = async (stdout: string): Promise<number> => {
+    mockCliOk(stdout);
+    const r = await dreaminaProvider.fetchQuota(makeConfig());
+    expect(r.status).toBe('ok');
+    return r.windows[0]!.total;
+  };
+
+  it('substitutes a lone zero with the last-known balance, then tracks recovery', async () => {
+    expect(await balanceOf(cliOutput(5420))).toBe(5420);
+    // false zero → held at last-known (change-only DB write = no row, no flicker)
+    expect(await balanceOf(ZERO_OUTPUT)).toBe(5420);
+    // recovery to a lower real balance → recorded as-is
+    expect(await balanceOf(cliOutput(886))).toBe(886);
+    // a second false zero later is held against the NEW last-known value
+    expect(await balanceOf(ZERO_OUTPUT)).toBe(886);
+  });
+
+  it('accepts a persistent zero on the second consecutive poll', async () => {
+    expect(await balanceOf(cliOutput(5420))).toBe(5420);
+    expect(await balanceOf(ZERO_OUTPUT)).toBe(5420); // first zero held
+    expect(await balanceOf(ZERO_OUTPUT)).toBe(0); // persistent → genuine
+    expect(await balanceOf(ZERO_OUTPUT)).toBe(0); // stays accepted
+  });
+
+  it('accepts a zero with no prior history immediately', async () => {
+    expect(await balanceOf(ZERO_OUTPUT)).toBe(0);
   });
 });
