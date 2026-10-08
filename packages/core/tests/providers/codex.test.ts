@@ -70,7 +70,7 @@ describe('codexProvider', () => {
     const result = await codexProvider.fetchQuota(makeConfig());
     expect(result.status).toBe('ok');
     expect(result.provider).toBe('codex');
-    expect(result.plan).toBe('plus');
+    expect(result.plan).toBe('Plus');
     expect(result.windows).toHaveLength(2);
 
     const primary = result.windows.find((w) => w.name === 'session (5h)');

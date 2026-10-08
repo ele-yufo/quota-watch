@@ -98,6 +98,7 @@ export const codexProvider: ProviderAdapter = {
 
     const PLAN_LABELS: Record<string, string> = {
       pro: 'Pro',
+      plus: 'Plus',
       business: 'Business',
       team: 'Team',
       enterprise: 'Enterprise',
