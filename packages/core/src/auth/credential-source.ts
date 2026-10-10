@@ -80,6 +80,14 @@ function parseClaudeOAuthJson(raw: string): ResolvedTokens | null {
  * logged in reads as not_configured and the scheduler falls back to stale
  * DB credentials.
  *
+ * Newer Claude Code versions suffix the service name with a per-install
+ * hash ("Claude Code-credentials-<hex>", observed live 2026-10 while the
+ * legacy entry had been reduced to mcpOAuth plugin state). Probe the exact
+ * legacy name first, then every suffixed variant discoverable in the
+ * keychain; the winner is the first entry that actually holds a
+ * claudeAiOauth accessToken — suffixed entries can exist with only MCP
+ * plugin state too, which must not shadow a real token.
+ *
  * First read from a new binary triggers a one-time macOS keychain consent
  * prompt; `security` blocks on it, so a timeout is mandatory — under launchd
  * there may be nobody to click "Allow".
@@ -92,22 +100,78 @@ let keychainCache: { tokens: ResolvedTokens | null; readAt: number } | null = nu
 const KEYCHAIN_OK_MS = 60_000;
 const KEYCHAIN_FAIL_MS = 30 * 60_000;
 
+const KEYCHAIN_SERVICE_PREFIX = "Claude Code-credentials";
+
+/** Extract credential service names from `security dump-keychain` output —
+ *  pure so tests can pin the matching (exact legacy name first, then hash
+ *  suffixes in dump order). */
+export function parseKeychainServiceNames(dump: string): string[] {
+  const names = [KEYCHAIN_SERVICE_PREFIX];
+  const re = /"svce"<blob>="(Claude Code-credentials-[^"]+)"/g;
+  for (const m of dump.matchAll(re)) {
+    if (!names.includes(m[1]!)) names.push(m[1]!);
+  }
+  return names;
+}
+
+/** Probe keychain services for the first one holding a real OAuth blob.
+ *  Injected `readSecret` keeps this pure-testable (the live one shells out
+ *  to `security find-generic-password -s <name> -w` and throws on failure).
+ *  An mcpOAuth-only entry parses to null and must not shadow a real token. */
+export function probeKeychainServices(
+  services: string[],
+  readSecret: (service: string) => string,
+): ResolvedTokens | null {
+  for (const service of services) {
+    try {
+      const parsed = parseClaudeOAuthJson(readSecret(service).trim());
+      if (parsed?.accessToken) return parsed;
+    } catch {
+      // entry unreadable (missing, or consent prompt blocked) — try the next
+    }
+  }
+  return null;
+}
+
+function claudeKeychainServiceNames(): string[] {
+  try {
+    const dump = execFileSync("security", ["dump-keychain"], {
+      encoding: "utf-8",
+      stdio: ["ignore", "pipe", "ignore"],
+      // a full dump of a large login keychain can exceed execFile's 1MiB
+      // default and kill the call — losing every suffixed candidate
+      timeout: 15_000,
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    return parseKeychainServiceNames(dump);
+  } catch {
+    return [KEYCHAIN_SERVICE_PREFIX];
+  }
+}
+
 function readClaudeKeychainCredentials(): ResolvedTokens | null {
   if (platform() !== "darwin") return null;
   if (keychainCache) {
     const ttl = keychainCache.tokens ? KEYCHAIN_OK_MS : KEYCHAIN_FAIL_MS;
     if (Date.now() - keychainCache.readAt < ttl) return keychainCache.tokens;
   }
-  let tokens: ResolvedTokens | null = null;
-  try {
-    const raw = execFileSync(
-      "security",
-      ["find-generic-password", "-s", "Claude Code-credentials", "-w"],
-      { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"], timeout: 5000 },
-    ).trim();
-    tokens = parseClaudeOAuthJson(raw);
-  } catch {
-    tokens = null;
+  const readSecret = (service: string) =>
+    execFileSync("security", ["find-generic-password", "-s", service, "-w"], {
+      encoding: "utf-8",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: 5000,
+    });
+  // Cheap path first: probe the legacy entry alone. When it still holds the
+  // OAuth blob (the common healthy case) we never pay for dump-keychain.
+  // The expensive enumerate-and-probe path only runs while credentials are
+  // missing, and its worst-case event-loop stall (dump + 5s per suffixed
+  // entry) is bounded by the 30min failure cache.
+  let tokens = probeKeychainServices([KEYCHAIN_SERVICE_PREFIX], readSecret);
+  if (!tokens) {
+    tokens = probeKeychainServices(
+      claudeKeychainServiceNames().slice(1),
+      readSecret,
+    );
   }
   keychainCache = { tokens, readAt: Date.now() };
   return tokens;

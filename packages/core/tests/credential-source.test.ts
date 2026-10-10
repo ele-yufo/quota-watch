@@ -1,0 +1,79 @@
+import { describe, it, expect } from 'vitest';
+import {
+  parseKeychainServiceNames,
+  probeKeychainServices,
+} from '../src/auth/credential-source.js';
+
+// ── parseKeychainServiceNames ───────────────────────────────────────────
+
+describe('parseKeychainServiceNames', () => {
+  it('returns the legacy exact name alone when no suffixed entries exist', () => {
+    expect(parseKeychainServiceNames('')).toEqual(['Claude Code-credentials']);
+  });
+
+  it('collects hash-suffixed credential entries after the legacy name', () => {
+    const dump = [
+      'class: "genp"',
+      '"svce"<blob>="Claude Safe Storage"',
+      '"svce"<blob>="Claude Code-credentials-f9e927c6"',
+      '"svce"<blob>="Claude Code-credentials-0123abcd"',
+      '"svce"<blob>="Claude Code-credentials-f9e927c6"', // duplicate
+      '"svce"<blob>="unrelated-service"',
+    ].join('\n');
+    expect(parseKeychainServiceNames(dump)).toEqual([
+      'Claude Code-credentials',
+      'Claude Code-credentials-f9e927c6',
+      'Claude Code-credentials-0123abcd',
+    ]);
+  });
+
+  it('ignores services that only share the prefix without the separator', () => {
+    const dump = '"svce"<blob>="Claude Code-credentialsX"';
+    expect(parseKeychainServiceNames(dump)).toEqual(['Claude Code-credentials']);
+  });
+});
+
+// ── probeKeychainServices ───────────────────────────────────────────────
+
+const OAUTH_BLOB = JSON.stringify({
+  claudeAiOauth: { accessToken: 'x'.repeat(40), refreshToken: 'r'.repeat(40), expiresAt: 1 },
+});
+// The observed live shape of both keychain entries on 2026-10-10: only MCP
+// plugin state, no claudeAiOauth — must parse to null, never to tokens.
+const MCP_ONLY_BLOB = JSON.stringify({
+  mcpOAuth: { 'plugin:context7|abc': { accessToken: '', discoveryState: {} } },
+});
+
+describe('probeKeychainServices', () => {
+  it('skips mcpOAuth-only entries and returns the first real OAuth blob', () => {
+    const secrets = new Map<string, string>([
+      ['Claude Code-credentials', MCP_ONLY_BLOB],
+      ['Claude Code-credentials-f9e927c6', OAUTH_BLOB],
+    ]);
+    const tokens = probeKeychainServices([...secrets.keys()], (s) => secrets.get(s)!);
+    expect(tokens?.accessToken).toBe('x'.repeat(40));
+    expect(tokens?.source).toBe('claude-cli');
+  });
+
+  it('continues past unreadable entries and returns null when none hold a token', () => {
+    const tokens = probeKeychainServices(
+      ['a', 'b', 'c'],
+      (s) => {
+        if (s === 'b') return MCP_ONLY_BLOB;
+        throw new Error('could not be found');
+      },
+    );
+    expect(tokens).toBeNull();
+  });
+
+  it('returns the legacy entry token without probing further entries', () => {
+    let calls = 0;
+    const tokens = probeKeychainServices(['legacy', 'suffixed'], (s) => {
+      calls++;
+      if (s === 'legacy') return OAUTH_BLOB;
+      throw new Error('unreadable');
+    });
+    expect(tokens?.accessToken).toBe('x'.repeat(40));
+    expect(calls).toBe(1);
+  });
+});
