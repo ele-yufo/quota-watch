@@ -243,6 +243,7 @@ describe("sortSnapshotsForDisplay", () => {
       row("glm-cn", "GLM CN", "session"),
       row("claude", "Claude Code", "session"),
       row("codex", "OpenAI Codex", "session"),
+      row("antigravity", "Antigravity", "session"),
       row("commandcode", "Command Code", "session"),
       row("dreamina", "Dreamina", "balance"),
     ];
@@ -250,9 +251,10 @@ describe("sortSnapshotsForDisplay", () => {
       "Claude Code",
       "OpenAI Codex",
       "GLM CN",
+      "Antigravity",
+      "Command Code",
       "Kimi",
       "Grok",
-      "Command Code",
       "Dreamina",
       "AIHubMix",
     ]);

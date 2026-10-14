@@ -96,6 +96,7 @@ export const PROVIDER_AUTH_META: ProviderAuthMeta[] = [
     slug: "antigravity",
     displayName: "Antigravity",
     authKind: "oauth-file",
+    displayPriority: -28,
     cliSource: "antigravity-cli",
     cliLoginHint: "装一次社区 CLI 并登录：`npm i -g antigravity-usage && antigravity-usage login`",
   },
@@ -113,7 +114,7 @@ export const PROVIDER_AUTH_META: ProviderAuthMeta[] = [
     displayName: "Command Code",
     authKind: "api-key",
     envVar: "COMMANDCODE_API_KEY",
-    displayPriority: -5,
+    displayPriority: -26,
     fields: [
       { key: "apiKey", label: "API Key", hint: "commandcode.ai → Studio → API key（user_ 开头；本机 ~/.shell_env 有 COMMANDCODE_API_KEY 可一键导入）" },
     ],
