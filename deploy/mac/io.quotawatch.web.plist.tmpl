@@ -5,11 +5,18 @@
 	<key>Label</key><string>io.quotawatch.web</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>__NODE__</string>
-		<string>__NEXT_BIN__</string>
-		<string>start</string>
-		<string>-p</string>
-		<string>3000</string>
+		<string>/bin/bash</string>
+		<string>-c</string>
+		<!-- A hard reboot can leave .next half-written (BUILD_ID lost while
+		     server/ etc. survive — observed 2026-10-14): `next start` then
+		     refuses forever and KeepAlive just crash-loops. Rebuild instead,
+		     then hand off. The .next.rebuilding marker (written OUTSIDE
+		     .next, cleared only on a successful build) catches a rebuild
+		     killed midway — Next writes BUILD_ID before prerender-manifest,
+		     so marker files alone can lie about a complete build. Quoted
+		     paths throughout: the installer bakes absolute paths in here
+		     and a space must not split them. -->
+		<string>if [ ! -f .next/BUILD_ID ] || [ ! -f .next/required-server-files.json ] || [ ! -f .next/prerender-manifest.json ] || [ -f .next.rebuilding ]; then echo '[web-start] .next build missing or broken — rebuilding'; touch .next.rebuilding; if ! "__NODE__" "__NEXT_BIN__" build; then echo '[web-start] rebuild failed — will retry on next restart'; exit 1; fi; rm -f .next.rebuilding; fi; exec "__NODE__" "__NEXT_BIN__" start -p 3000</string>
 	</array>
 	<key>WorkingDirectory</key><string>__WEB_DIR__</string>
 	<key>RunAtLoad</key><true/>
