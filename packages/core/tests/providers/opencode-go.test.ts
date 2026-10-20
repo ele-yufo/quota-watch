@@ -199,3 +199,148 @@ describe('opencodeGoProvider (native dashboard scraper)', () => {
     expect(result.error).toContain('ENOTFOUND');
   });
 });
+
+// ── API-key mode (2026-10: the maintained path) ─────────────────────────
+
+// Shapes captured live 2026-10-20 with a real Console API key.
+const STATUS_JSON = {
+  subscriberUserId: 'acc_01K',
+  product: 'go',
+  access: {
+    startsAt: '2026-10-19T17:07:29.000Z',
+    endsAt: '2026-11-19T17:07:29.000Z',
+    meters: {
+      fiveHour: { startsAt: '2026-10-20T04:03:21.000Z', resetsAt: '2026-10-20T09:03:21.000Z', limitMicroCents: '1200000000', usedMicroCents: '4999809' },
+      week: { startsAt: '2026-10-19T00:00:00.000Z', resetsAt: '2026-10-26T00:00:00.000Z', limitMicroCents: '3000000000', usedMicroCents: '9343840' },
+      month: { resetsAt: '2026-11-19T17:07:29.000Z', limitMicroCents: '6000000000', usedMicroCents: '9343840' },
+    },
+  },
+};
+const USAGE_JSON = {
+  usage: {
+    rolling: { status: 'ok', percent: 4, resetsAt: '2026-10-20T09:03:21.000Z' },
+    weekly: { status: 'ok', percent: 12, resetsAt: '2026-10-26T00:00:00.000Z' },
+    monthly: { status: 'ok', percent: 2, resetsAt: '2026-11-19T17:07:29.000Z' },
+  },
+};
+
+function jsonRes(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+}
+
+describe('opencodeGoProvider (API-key mode)', () => {
+  it('prefers the API key over the cookie scrape when both are configured', async () => {
+    fetchSpy.mockResolvedValue(jsonRes(STATUS_JSON));
+    const result = await opencodeGoProvider.fetchQuota(
+      makeConfig({ ...CREDS, apiKey: 'sk-opencode-test' }),
+    );
+    expect(result.status).toBe('ok');
+    const [url] = fetchSpy.mock.calls[0]!;
+    expect(url).toBe('https://opencode.ai/console/api/go/status'); // never the dashboard
+  });
+
+  it('maps console meters into dollar windows with Bearer auth', async () => {
+    fetchSpy.mockResolvedValue(jsonRes(STATUS_JSON));
+    const result = await opencodeGoProvider.fetchQuota(makeConfig({ apiKey: 'sk-opencode-test' }));
+
+    expect(result.status).toBe('ok');
+    expect(result.plan).toBe('Go');
+    expect(result.account).toBe('opencode-main');
+    const [url, init] = fetchSpy.mock.calls[0]!;
+    expect(url).toBe('https://opencode.ai/console/api/go/status');
+    expect((init.headers as Record<string, string>).Authorization).toBe('Bearer sk-opencode-test');
+
+    const byName = new Map(result.windows.map((w) => [w.name, w]));
+    const fiveHour = byName.get('session (5h)')!;
+    // 4999809 / 1200000000 microcents → $0.05 of $12.00
+    expect(fiveHour).toMatchObject({ used: 0.05, total: 12, unit: 'usd', resetAt: '2026-10-20T09:03:21.000Z' });
+    expect(fiveHour.remainingPct).toBeCloseTo((1 - 4999809 / 1200000000) * 100, 6);
+    expect(byName.get('weekly (7d)')).toMatchObject({ used: 0.09, total: 30 });
+    expect(byName.get('monthly (1mo)')).toMatchObject({ used: 0.09, total: 60 });
+  });
+
+  it('returns auth_expired on a rejected key without calling the fallback', async () => {
+    fetchSpy.mockResolvedValue(jsonRes({ error: 'nope' }, 401));
+    const result = await opencodeGoProvider.fetchQuota(makeConfig({ apiKey: 'sk-dead' }));
+    expect(result.status).toBe('auth_expired');
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('falls back to the usage API when status has no meters (shape drift)', async () => {
+    fetchSpy
+      .mockResolvedValueOnce(jsonRes({ product: 'go' })) // status ok, no meters
+      .mockResolvedValueOnce(jsonRes(USAGE_JSON));
+    const result = await opencodeGoProvider.fetchQuota(makeConfig({ apiKey: 'sk-opencode-test' }));
+
+    expect(result.status).toBe('ok');
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    const byName = new Map(result.windows.map((w) => [w.name, w]));
+    expect(byName.get('session (5h)')).toMatchObject({ used: 4, total: 100, unit: 'percent' });
+    expect(byName.get('monthly (1mo)')).toMatchObject({ used: 2, total: 100 });
+  });
+
+  it('falls back to the usage API when status errors server-side', async () => {
+    fetchSpy
+      .mockResolvedValueOnce(jsonRes({ oops: true }, 500))
+      .mockResolvedValueOnce(jsonRes(USAGE_JSON));
+    const result = await opencodeGoProvider.fetchQuota(makeConfig({ apiKey: 'sk-opencode-test' }));
+    expect(result.status).toBe('ok');
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('falls back when only SOME meters parse (partial shape drift)', async () => {
+    const partial = { ...STATUS_JSON, access: { meters: { fiveHour: STATUS_JSON.access.meters.fiveHour } } };
+    fetchSpy
+      .mockResolvedValueOnce(jsonRes(partial))
+      .mockResolvedValueOnce(jsonRes(USAGE_JSON));
+    const result = await opencodeGoProvider.fetchQuota(makeConfig({ apiKey: 'sk-opencode-test' }));
+    expect(result.status).toBe('ok');
+    expect(fetchSpy).toHaveBeenCalledTimes(2); // usage supplied the full set
+    expect(result.windows).toHaveLength(3);
+    expect(result.windows[0]!.unit).toBe('percent'); // the fallback's windows, not one lonely USD row
+  });
+
+  it('falls back when a meter carries non-finite usage instead of publishing NaN', async () => {
+    const corrupt = {
+      ...STATUS_JSON,
+      access: {
+        meters: {
+          ...STATUS_JSON.access.meters,
+          week: { ...STATUS_JSON.access.meters.week, usedMicroCents: 'invalid' },
+        },
+      },
+    };
+    fetchSpy
+      .mockResolvedValueOnce(jsonRes(corrupt))
+      .mockResolvedValueOnce(jsonRes(USAGE_JSON));
+    const result = await opencodeGoProvider.fetchQuota(makeConfig({ apiKey: 'sk-opencode-test' }));
+    expect(result.status).toBe('ok');
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(result.windows.every((w) => Number.isFinite(w.used) && Number.isFinite(w.remainingPct))).toBe(true);
+  });
+
+  it('survives a 200-with-null body on either leg (null deref must not skip fallback)', async () => {
+    fetchSpy
+      .mockResolvedValueOnce(new Response('null', { status: 200 })) // status: data null
+      .mockResolvedValueOnce(jsonRes(USAGE_JSON));
+    const result = await opencodeGoProvider.fetchQuota(makeConfig({ apiKey: 'sk-opencode-test' }));
+    expect(result.status).toBe('ok');
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+
+    fetchSpy
+      .mockResolvedValueOnce(jsonRes({ product: 'go' })) // status ok, no meters
+      .mockResolvedValueOnce(new Response('null', { status: 200 })); // usage: data null
+    const result2 = await opencodeGoProvider.fetchQuota(makeConfig({ apiKey: 'sk-opencode-test' }));
+    expect(result2.status).toBe('error'); // honest error, not a crash
+  });
+
+  it('reports both sources when both fail (non-auth)', async () => {
+    fetchSpy
+      .mockResolvedValueOnce(jsonRes({ oops: true }, 500))
+      .mockResolvedValueOnce(jsonRes({ gone: true }, 404));
+    const result = await opencodeGoProvider.fetchQuota(makeConfig({ apiKey: 'sk-opencode-test' }));
+    expect(result.status).toBe('error');
+    expect(result.error).toContain('go/status');
+    expect(result.error).toContain('go/usage');
+  });
+});

@@ -1,24 +1,23 @@
 import type { ProviderAdapter } from './types.js';
 import type { ProviderConfig, ProviderQuota, QuotaWindow } from '../types.js';
-import { percentWindow, quotaError, quotaOk } from './base.js';
+import { fetchJson, percentWindow, quotaError, quotaOk } from './base.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir, platform } from 'node:os';
 import { join } from 'node:path';
 
 /**
- * OpenCode Go quota — native opencode.ai dashboard scraper.
+ * OpenCode Go quota — two paths, tried in order:
  *
- * Ported from the community `@slkiser/opencode-quota` 3.10.1 (we previously
- * shelled out to its `show --json`, which only read a disk cache that OpenCode's
- * plugin loop populated — data was only as fresh as the user's last `opencode`
- * run). Fetching the dashboard directly is both fresher and dependency-free.
+ * 1. API KEY (primary, 2026-10): the Go subscription's own API endpoints with
+ *    a Console API key (`Authorization: Bearer`). Primary source is
+ *    /console/api/go/status — its access.meters carry exact USD limits/usage
+ *    per window; /zen/go/v1/usage (the shipped Go API, PR #16513) is the
+ *    fallback with rounded percentages. No browser session involved.
+ * 2. COOKIE SCRAPE (fallback for cookie-only setups): the opencode.ai
+ *    dashboard needs no JSON API but breaks whenever the session cookie
+ *    expires — kept for anyone with only a cookie configured.
  *
- * There is no JSON API: GET the workspace's /go page (SolidJS SSR HTML) with
- * the browser session cookie and extract three windows from the hydration
- * blob (strategy A) or data-slot attributes (strategy B, the site's other
- * known render format).
- *
- * Window semantics (server-computed; we only trust resetInSec):
+ * Window semantics (server-computed):
  *   rolling  — true 5h rolling window
  *   weekly   — resets at the ISO-week boundary (Monday 00:00 UTC)
  *   monthly  — anchored to the subscription's billing-cycle timestamp
@@ -85,6 +84,139 @@ export function resolveOpenCodeGoCredentials(
     }
   }
   return null;
+}
+
+// ── API-key mode (Go subscription endpoints) ───────────────────────────
+
+interface GoMeter {
+  resetsAt?: string;
+  limitMicroCents?: string;
+  usedMicroCents?: string;
+}
+
+interface GoStatusResponse {
+  product?: string;
+  access?: { meters?: Record<string, GoMeter> };
+}
+
+interface GoUsageWindow {
+  percent?: number;
+  resetsAt?: string;
+}
+interface GoUsageResponse {
+  usage?: Record<string, GoUsageWindow>;
+}
+
+const STATUS_URL = 'https://opencode.ai/console/api/go/status';
+const USAGE_URL = 'https://opencode.ai/zen/go/v1/usage';
+
+const API_WINDOW_META: Array<{
+  meter: string;
+  usage: WindowKey;
+  name: string;
+  kind: 'session' | 'week' | 'month';
+}> = [
+  { meter: 'fiveHour', usage: 'rolling', name: 'session (5h)', kind: 'session' },
+  { meter: 'week', usage: 'weekly', name: 'weekly (7d)', kind: 'week' },
+  { meter: 'month', usage: 'monthly', name: 'monthly (1mo)', kind: 'month' },
+];
+
+function isAuthStatus(status: number | null): boolean {
+  return status === 401 || status === 403;
+}
+
+/** Dollar-precise windows from the console status meters (microcents → USD:
+ *  $1 = 100 cents = 1e8 microcents — live-checked: 1.2e9 limit = $12.00).
+ *  A meter with a non-finite limit OR usage is skipped entirely (NaN would
+ *  otherwise publish as a healthy-looking window and suppress the fallback). */
+export function meterToWindows(meters: Record<string, GoMeter> | undefined): QuotaWindow[] {
+  return API_WINDOW_META.flatMap(({ meter, name, kind }) => {
+    const m = meters?.[meter];
+    const limitMicro = Number(m?.limitMicroCents);
+    const usedMicro = Number(m?.usedMicroCents ?? 0);
+    // No limit = no window to render (a 0/negative limit is not "unlimited").
+    if (!m || !Number.isFinite(limitMicro) || limitMicro <= 0) return [];
+    if (!Number.isFinite(usedMicro)) return [];
+    const totalUsd = limitMicro / 1e8;
+    const usedUsd = Math.max(0, usedMicro) / 1e8;
+    const round2 = (v: number): number => Math.round(v * 100) / 100;
+    return [
+      {
+        name,
+        kind,
+        used: round2(usedUsd),
+        total: round2(totalUsd),
+        unit: 'usd',
+        remaining: round2(totalUsd - usedUsd),
+        remainingPct: Math.max(0, (1 - usedUsd / totalUsd) * 100),
+        resetAt: typeof m.resetsAt === 'string' ? m.resetsAt : null,
+        unlimited: false,
+      },
+    ];
+  });
+}
+
+/** Rounded percentage windows from the shipped usage API (the fallback). */
+export function usageToWindows(usage: Record<string, GoUsageWindow> | undefined): QuotaWindow[] {
+  return API_WINDOW_META.flatMap(({ usage: key, name, kind }) => {
+    const w = usage?.[key];
+    if (!w || typeof w.percent !== 'number') return [];
+    return [percentWindow(name, kind, w.percent, w.resetsAt ?? null)];
+  });
+}
+
+async function fetchApiQuota(apiKey: string, config: ProviderConfig): Promise<ProviderQuota> {
+  const headers = { Authorization: `Bearer ${apiKey}` };
+
+  // Primary: console status — dollar meters. A 401/403 here means the key
+  // itself is bad (the fallback endpoint would reject it too) — say so once.
+  // Accepted only when ALL canonical windows parse: a partial meter set
+  // (shape drift, upstream incident) must fall back to the usage API for a
+  // complete set, not render one lonely window over stale siblings. data may
+  // legitimately be null behind a 200 — dereference null-safely.
+  const status = await fetchJson<GoStatusResponse>(STATUS_URL, { headers });
+  if (status.ok) {
+    const meters = (status.data as GoStatusResponse | null)?.access?.meters;
+    const windows = meterToWindows(meters);
+    if (windows.length === API_WINDOW_META.length) {
+      const product = (status.data as GoStatusResponse | null)?.product;
+      const plan = product?.toLowerCase() === 'go' ? 'Go' : (product ?? 'Go');
+      return quotaOk('opencode-go', config.id, plan, windows);
+    }
+  } else if (isAuthStatus(status.status)) {
+    return quotaError(
+      'opencode-go',
+      config,
+      'auth_expired',
+      `OpenCode API key rejected (${status.status}) — rotate it in the OpenCode console`,
+    );
+  }
+  // Status broken (non-auth HTTP error, network) or shape-drifted (ok but no
+  // meters) → fall through to the shipped usage API.
+
+  const usage = await fetchJson<GoUsageResponse>(USAGE_URL, { headers });
+  if (!usage.ok) {
+    if (isAuthStatus(usage.status)) {
+      return quotaError(
+        'opencode-go',
+        config,
+        'auth_expired',
+        `OpenCode API key rejected (${usage.status}) — rotate it in the OpenCode console`,
+      );
+    }
+    return quotaError(
+      'opencode-go',
+      config,
+      'error',
+      `go/status ${status.ok ? 'had no meters' : `returned ${status.status ?? 'network error'}`}, ` +
+        `go/usage ${usage.status ?? 'network error'}: ${usage.error}`,
+    );
+  }
+  const windows = usageToWindows((usage.data as GoUsageResponse | null)?.usage);
+  if (windows.length === 0) {
+    return quotaError('opencode-go', config, 'error', 'usage response contained no rate-limit windows');
+  }
+  return quotaOk('opencode-go', config.id, 'Go', windows);
 }
 
 // ── HTML parsing ───────────────────────────────────────────────────────
@@ -214,15 +346,22 @@ export const opencodeGoProvider: ProviderAdapter = {
   minPollIntervalMs: 30_000,
 
   async fetchQuota(config: ProviderConfig): Promise<ProviderQuota> {
+    // API key wins over the cookie scrape — it is the maintained path (the
+    // cookie breaks on every dashboard session rotation; the key does not).
+    const apiKey = config.credentials.apiKey?.trim();
+    if (apiKey) {
+      return fetchApiQuota(apiKey, config);
+    }
+
     const creds = resolveOpenCodeGoCredentials(config.credentials);
     if (!creds) {
       return quotaError(
         'opencode-go',
         config,
         'not_configured',
-        'OpenCode Go needs workspaceId + authCookie — copy them from opencode.ai ' +
-          '(DevTools → Cookies → "auth"; workspace id is in the dashboard URL) ' +
-          'into quota-watch setup, or set OPENCODE_GO_WORKSPACE_ID / OPENCODE_GO_AUTH_COOKIE',
+        'OpenCode Go needs an API key (credentials.apiKey or OPENCODE_API_KEY in ~/.shell_env, ' +
+          'from the OpenCode console) — or the legacy workspaceId + authCookie pair ' +
+          '(OPENCODE_GO_WORKSPACE_ID / OPENCODE_GO_AUTH_COOKIE)',
       );
     }
 

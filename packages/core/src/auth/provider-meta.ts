@@ -63,20 +63,27 @@ export const PROVIDER_AUTH_META: ProviderAuthMeta[] = [
     ],
   },
   {
-    // Native dashboard scraper — needs the opencode.ai browser session cookie,
-    // NOT OpenCode CLI 的 auth.json api key（那是模型代理的，不同认证域）。
+    // 2026-10 起 API key 是主路径：console/go/status + zen/go/v1/usage 都收
+    // Console API key（Bearer）。cookie 刮取降级为无 key 时的遗留路径——
+    // 旧注释「CLI 的 key 属于模型代理、刮取域不同」只对刮取路径成立。
     slug: "opencode-go",
     displayName: "OpenCode Go",
     authKind: "api-key",
+    envVar: "OPENCODE_API_KEY",
     fields: [
       {
+        key: "apiKey",
+        label: "API Key",
+        hint: "OpenCode Console → API Keys；本机 ~/.shell_env 有 OPENCODE_API_KEY 可一键导入",
+      },
+      {
         key: "workspaceId",
-        label: "Workspace ID",
+        label: "Workspace ID（仅 cookie 模式）",
         hint: "opencode.ai dashboard URL 里的 wrk_… 段",
       },
       {
         key: "authCookie",
-        label: "Auth Cookie",
+        label: "Auth Cookie（仅 cookie 模式）",
         hint: "登录 opencode.ai → DevTools → Cookies → `auth` 的值（Fe26.2** 开头）",
       },
     ],
