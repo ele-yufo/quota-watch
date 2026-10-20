@@ -28,7 +28,7 @@
 
 ## 亮点
 
-- 🛰 **11 家原生集成** —— Claude Code、Codex(即你 ChatGPT 套餐里的 Codex 额度)、GLM、OpenCode Go、Kimi、Antigravity、Grok,以及 DeepSeek、OpenRouter、AIHubMix、OrcaRouter 的按量付费余额。直连各家 HTTP 接口,不 shell-out 到社区工具。GitHub Copilot 在路线图上。
+- 🛰 **13 家原生集成** —— Claude Code、Codex(即你 ChatGPT 套餐里的 Codex 额度)、GLM、OpenCode Go、Kimi、Antigravity、Grok、Command Code,以及 Dreamina(即梦积分)和 DeepSeek、OpenRouter、AIHubMix、OrcaRouter 的按量付费余额。直连各家 HTTP 接口轮询(两处例外:Antigravity 兜底复用社区 antigravity-usage 的一次性登录凭证;Dreamina 积分 API 带签名,由其官方 CLI 代查)。GitHub Copilot 在路线图上。
 - ⚡ **近实时** —— 用量变动时约 10 秒刷新,空闲时自动降频。GLM 一超配额你几秒就看到,不是等半小时。
 - 🧭 **统一模型** —— 每个配额窗口带「类型」(session · day · week · month · balance),`5h`/`7d`/`1mo` 在每个端都按同一顺序呈现。
 - 🔀 **每个订阅独立开关** —— 停掉某个订阅即停止采集并从看板隐藏,随时在 setup 页恢复。
@@ -106,10 +106,12 @@ claude mcp add quota-watch --transport http https://<公网IP>:3737/mcp \
 | Claude Code | 5h session、7d weekly(+sonnet) | 复用 `~/.claude/.credentials.json`,自动刷新 |
 | Codex | 5h session、7d weekly | 复用 `~/.codex/auth.json` —— 即你的 **ChatGPT** 登录;显示的是 ChatGPT 套餐(Plus/Pro)里的 Codex 额度,自动刷新 |
 | GLM-CN | 5h session、7d weekly | Coding Plan API key |
-| OpenCode Go | 5h session、7d weekly、1mo monthly | opencode.ai `auth` cookie + workspace id |
+| OpenCode Go | 5h session、7d weekly、1mo monthly | Console API key（`OPENCODE_API_KEY`；美元级精确窗口）——遗留 `auth` cookie + workspace id 仍可用 |
 | Kimi | 5h session、7d weekly | Kimi Code API key |
 | Antigravity | 5h + weekly Gemini 池、5h + weekly Claude+GPT 池 | 优先读本地运行中 IDE 的 language server(Connect RPC,免凭证),走 `RetrieveUserQuotaSummary`——与 IDE 自己的配额界面同源;IDE 未开时回退 `antigravity-usage` CLI 的 token 存储(只有 5h) |
 | Grok | 月度 credits | 复用 `grok login` / cliproxyapi 共享的 xAI OAuth 存储(`~/.cli-proxy-api/xai-*.json`),自动刷新 |
+| Command Code | 5h session、7d weekly、1mo monthly(credits) | GOAT/Pro/Max 计划 API key（`user_…`）;每轮轮询实时读取 `~/.shell_env` 的 `$COMMANDCODE_API_KEY`（DB 值仅回退） |
+| Dreamina | 积分余额(+ VIP 档位) | 复用官方 `dreamina` CLI 自己的 OAuth 登录态——积分 API 带请求签名,只有二进制能签,适配器跑 `dreamina user_credit` |
 | DeepSeek | 账户余额(CNY/USD) | 按量付费 API key;每轮轮询实时读取 `~/.shell_env` 的 `$DEEPSEEK_API_KEY`（DB 值仅回退） |
 | OpenRouter | 累计 credits vs 用量 | 按量付费 API key;每轮轮询实时读取 `~/.shell_env` 的 `$OPENROUTER_API_KEY`（DB 值仅回退） |
 | AIHubMix | 账户余额(USD) | console.aihubmix.com → 设置里的系统访问令牌(Manage Key);sk- 推理 key 查不了余额 |
