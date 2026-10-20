@@ -70,6 +70,7 @@ export const PROVIDER_AUTH_META: ProviderAuthMeta[] = [
     displayName: "OpenCode Go",
     authKind: "api-key",
     envVar: "OPENCODE_API_KEY",
+    displayPriority: -15,
     fields: [
       {
         key: "apiKey",
@@ -93,7 +94,7 @@ export const PROVIDER_AUTH_META: ProviderAuthMeta[] = [
     displayName: "Kimi",
     authKind: "api-key",
     envVar: "KIMI_API_KEY",
-    displayPriority: -20,
+    displayPriority: -8,
     fields: [
       { key: "apiKey", label: "API Key", hint: "Kimi Code 计划的 API key（本机 ~/.shell_env 有 KIMI_API_KEY 可一键导入）" },
     ],

@@ -245,6 +245,7 @@ describe("sortSnapshotsForDisplay", () => {
       row("codex", "OpenAI Codex", "session"),
       row("antigravity", "Antigravity", "session"),
       row("commandcode", "Command Code", "session"),
+      row("opencode-go", "OpenCode Go", "session"),
       row("dreamina", "Dreamina", "balance"),
     ];
     expect(sortSnapshotsForDisplay(rows).map((r) => r.displayName)).toEqual([
@@ -253,8 +254,9 @@ describe("sortSnapshotsForDisplay", () => {
       "GLM CN",
       "Antigravity",
       "Command Code",
-      "Kimi",
+      "OpenCode Go",
       "Grok",
+      "Kimi",
       "Dreamina",
       "AIHubMix",
     ]);
