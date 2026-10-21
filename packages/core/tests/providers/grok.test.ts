@@ -148,17 +148,54 @@ describe('grokProvider', () => {
     expect((init.headers as Record<string, string>).Authorization).toBe('Bearer xai-test-token');
   });
 
-  it('reports no window when unified billing drops creditUsagePercent', async () => {
-    // live 2026-09-09: period present, percent gone, chat still works —
-    // neither "0% remaining" nor a fabricated 0-used/100-total placeholder is
-    // truthful, and a placeholder would make recommend_channel rank Grok as
-    // full headroom. Empty windows read as "no data" everywhere downstream.
+  it('reads an omitted creditUsagePercent as 0% used (live 2026-10-21 contract)', async () => {
+    // live 2026-10-21: the post-reset window carries currentPeriod with NO
+    // percent field, while the same field read 67/100 mid-use and 100 while
+    // exhausted — omission means 0 used. The 2026-09 "no window" reading is
+    // disproven: it froze the dashboard on a stale exhausted row for a whole
+    // window cycle.
     fetchSpy.mockResolvedValue(jsonResponse(200, mockCreditsNoPercentResponse));
     const quota = await grokProvider.fetchQuota(makeConfig());
 
     expect(quota.status).toBe('ok');
-    expect(quota.windows).toHaveLength(0);
+    expect(quota.windows).toHaveLength(1);
+    const w = quota.windows[0]!;
+    expect(w).toMatchObject({
+      used: 0,
+      total: 100,
+      unit: 'percent',
+      remainingPct: 100,
+      resetAt: '2026-09-15T19:32:00.160668+00:00',
+    });
     expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('maps an explicit 100% exhausted credits response to a 0%-remaining window', async () => {
+    // exhausted state DOES carry the percent field (live 2026-10: 100 read
+    // through creditUsagePercent all week until the 10-20 reset).
+    fetchSpy.mockResolvedValue(jsonResponse(200, {
+      config: {
+        ...mockCreditsNoPercentResponse.config,
+        creditUsagePercent: 100,
+      },
+    }));
+    const quota = await grokProvider.fetchQuota(makeConfig());
+    expect(quota.status).toBe('ok');
+    expect(quota.windows[0]).toMatchObject({ used: 100, remainingPct: 0 });
+  });
+
+  it('tracks a full window cycle: exhausted 100% → reset with omitted field → fresh 0/100', async () => {
+    // Pins the 2026-10 stale-row incident end to end: the omitted-field reset
+    // must produce a NEW 0/100 window, not freeze on the previous reading.
+    fetchSpy.mockResolvedValue(jsonResponse(200, {
+      config: { ...mockCreditsNoPercentResponse.config, creditUsagePercent: 100 },
+    }));
+    expect((await grokProvider.fetchQuota(makeConfig())).windows[0]!.used).toBe(100);
+
+    fetchSpy.mockResolvedValue(jsonResponse(200, mockCreditsNoPercentResponse));
+    const fresh = await grokProvider.fetchQuota(makeConfig());
+    expect(fresh.windows[0]).toMatchObject({ used: 0, remainingPct: 100 });
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
   });
 
   it('parses the legacy shape straight off the credits response without a second request', async () => {

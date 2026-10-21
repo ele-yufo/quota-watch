@@ -116,33 +116,28 @@ export const grokProvider: ProviderAdapter = {
 
     // Current wire contract: a percent-used figure over a typed period.
     if (cfg?.currentPeriod) {
-      if (typeof cfg.creditUsagePercent === 'number') {
-        const meta = periodMeta(cfg.currentPeriod.type);
-        const resetAt = typeof cfg.currentPeriod.end === 'string' ? cfg.currentPeriod.end : null;
-        const usedPct = Math.max(0, Math.min(100, cfg.creditUsagePercent));
-        const window: QuotaWindow = {
-          name: meta.name,
-          kind: meta.kind,
-          used: usedPct,
-          total: 100,
-          unit: 'percent',
-          remaining: 100 - usedPct,
-          remainingPct: 100 - usedPct,
-          resetAt,
-          unlimited: false,
-        };
-        return quotaOk('grok', config.id, '', [window]);
-      }
-
-      // Period known, percent gone (unified billing since 2026-09): the only
-      // remaining numbers are onDemand*/prepaid — all 0 while chat works fine,
-      // so neither they nor the legacy "monthlyLimit 0" exhausted read is
-      // truthful. Report NO window rather than a fabricated one: quota
-      // snapshots can't carry "usage unknown" (no unlimited column), so a
-      // placeholder 0-used/100-total row would read as full headroom in the
-      // UI and — worse — get Grok ranked as a fresh channel by
-      // recommend_channel. Losing the reset countdown is the honest price.
-      return quotaOk('grok', config.id, '', []);
+      // creditUsagePercent is omitted at 0% (live-verified 2026-10-21: the
+      // post-reset window carries currentPeriod with no percent field, while
+      // the same field read 67/100 during use and 100 while exhausted).
+      // Absent therefore means 0 used — the 2026-09 "report no window" read
+      // froze the dashboard on a stale 100% row for a full window cycle and
+      // is disproven by that evidence.
+      const rawPct = typeof cfg.creditUsagePercent === 'number' ? cfg.creditUsagePercent : 0;
+      const meta = periodMeta(cfg.currentPeriod.type);
+      const resetAt = typeof cfg.currentPeriod.end === 'string' ? cfg.currentPeriod.end : null;
+      const usedPct = Math.max(0, Math.min(100, rawPct));
+      const window: QuotaWindow = {
+        name: meta.name,
+        kind: meta.kind,
+        used: usedPct,
+        total: 100,
+        unit: 'percent',
+        remaining: 100 - usedPct,
+        remainingPct: 100 - usedPct,
+        resetAt,
+        unlimited: false,
+      };
+      return quotaOk('grok', config.id, '', [window]);
     }
 
     // The credits view may still carry the legacy fields — prefer them over
