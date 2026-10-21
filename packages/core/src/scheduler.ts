@@ -237,6 +237,21 @@ export class QuotaScheduler {
       return;
     }
 
+    // An ok envelope with ZERO windows is upstream shape drift, not health —
+    // grok's 2026-10 zero-omission drift sailed through here as "ok" for a
+    // whole window cycle while the dashboard froze on the previous reading
+    // (change-only writes never fired). Every healthy response carries ≥1
+    // window (progress bars or balance), so this is always a failure. Surface
+    // it: poll_state goes error, the dashboard flags 采集失败, and the last
+    // good numbers stay visible with stale markers instead of silently rotting.
+    if (quota.windows.length === 0) {
+      this.config.onPollError?.(
+        providerId,
+        new Error('ok response carried no windows — upstream shape drifted'),
+      );
+      return;
+    }
+
     // Store snapshots in DB — change-only writes since the data-governance
     // pass (a row is only written when used/total/unit/reset_at moved). The
     // return value isn't used here: the activity buffer below tracks the raw

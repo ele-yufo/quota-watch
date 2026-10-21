@@ -430,6 +430,31 @@ describe('QuotaScheduler', () => {
     scheduler.stop();
   });
 
+  it('treats an ok envelope with zero windows as a poll error, never as health', async () => {
+    // The grok 2026-10 incident: upstream shape drift emptied the windows but
+    // the poll still read "ok" — change-only writes kept the dashboard frozen
+    // on the previous reading for a whole window cycle. Zero windows from a
+    // healthy provider is impossible, so this is always a failure.
+    const emptyOk: ProviderQuota = { ...makeQuota(50), windows: [] };
+    const onQuotaFetched = vi.fn();
+    const onPollError = vi.fn();
+    const scheduler = new QuotaScheduler({
+      registry: makeMockRegistry(makeMockAdapter([emptyOk])),
+      db: makeMockDb([makeProviderConfig()]),
+      onQuotaFetched,
+      onPollError,
+    });
+
+    await scheduler.pollNow('test-provider');
+
+    expect(onPollError).toHaveBeenCalledTimes(1);
+    expect(onPollError.mock.calls[0]![1] as Error).toMatchObject({
+      message: expect.stringContaining('no windows'),
+    });
+    expect(onQuotaFetched).not.toHaveBeenCalled();
+    scheduler.stop();
+  });
+
   it('dedupes concurrent polls of one provider even without a minPollIntervalMs floor', async () => {
     // A scheduled tick and a forced pollNow can land in the same instant.
     // Providers that declare no floor (codex, kimi…) used to run BOTH calls
