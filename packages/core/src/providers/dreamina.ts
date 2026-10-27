@@ -38,6 +38,8 @@ export function resolveDreaminaCli(override?: string): string | null {
 export interface DreaminaCredit {
   /** remaining credits (>= 0) */
   totalCredit: number;
+  /** account id; 0 = the CLI answered with an anonymous (logged-out) shape */
+  userId: number;
   /** subscription tier label, e.g. "maestro"; empty when the CLI omits it */
   vipLevel: string | null;
 }
@@ -49,7 +51,7 @@ export function parseCreditOutput(stdout: string): DreaminaCredit | null {
   const start = stdout.indexOf('{');
   const end = stdout.lastIndexOf('}');
   if (start < 0 || end <= start) return null;
-  let parsed: { total_credit?: unknown; vip_level?: unknown };
+  let parsed: { total_credit?: unknown; user_id?: unknown; vip_level?: unknown };
   try {
     parsed = JSON.parse(stdout.slice(start, end + 1));
   } catch {
@@ -64,7 +66,8 @@ export function parseCreditOutput(stdout: string): DreaminaCredit | null {
     typeof parsed.vip_level === 'string' && parsed.vip_level.trim()
       ? parsed.vip_level
       : null;
-  return { totalCredit, vipLevel };
+  const userId = Number(parsed.user_id);
+  return { totalCredit, userId, vipLevel };
 }
 
 // ── False-zero guard ───────────────────────────────────────────────────
@@ -177,6 +180,19 @@ export const dreaminaProvider: ProviderAdapter = {
         config,
         'error',
         'no parseable credit balance in dreamina user_credit output',
+      );
+    }
+    // A logged-out CLI exits 0 and answers with an anonymous shape: total 0,
+    // user_id 0, empty vip — indistinguishable from a genuinely empty balance
+    // unless we check the id. Real accounts always have a positive user_id
+    // (live 2026-10: 1241768142318636). Without this the dashboard honestly
+    // displays a fake "0 credits".
+    if (!Number.isFinite(credit.userId) || credit.userId <= 0) {
+      return quotaError(
+        'dreamina',
+        config,
+        'auth_expired',
+        'dreamina CLI login expired (anonymous user_id 0) — run `dreamina relogin --headless` to fix',
       );
     }
     const guarded = guardFalseZero(config.id, credit);

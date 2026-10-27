@@ -63,6 +63,7 @@ describe('parseCreditOutput', () => {
   it('parses the real CLI output', () => {
     expect(parseCreditOutput(REAL_OUTPUT)).toEqual({
       totalCredit: 5420,
+      userId: 1241768142318636,
       vipLevel: 'maestro',
     });
   });
@@ -70,6 +71,7 @@ describe('parseCreditOutput', () => {
   it('skips hint lines wrapped around the JSON', () => {
     expect(parseCreditOutput(`Tips: run dreamina login\n${REAL_OUTPUT}\nDone`)).toEqual({
       totalCredit: 5420,
+      userId: 1241768142318636,
       vipLevel: 'maestro',
     });
   });
@@ -86,8 +88,9 @@ describe('parseCreditOutput', () => {
   });
 
   it('maps an empty vip_level to null', () => {
-    expect(parseCreditOutput(JSON.stringify({ total_credit: 10, vip_level: '' }))).toEqual({
+    expect(parseCreditOutput(JSON.stringify({ total_credit: 10, user_id: 7, vip_level: '' }))).toEqual({
       totalCredit: 10,
+      userId: 7,
       vipLevel: null,
     });
   });
@@ -144,7 +147,7 @@ describe('dreaminaProvider', () => {
   });
 
   it('falls back to a generic plan label when vip_level is absent', async () => {
-    mockCliOk(JSON.stringify({ total_credit: 3 }));
+    mockCliOk(JSON.stringify({ total_credit: 3, user_id: 7 }));
 
     const result = await dreaminaProvider.fetchQuota(makeConfig());
     expect(result.status).toBe('ok');
@@ -206,6 +209,7 @@ describe('dreaminaProvider', () => {
   });
   const cliOutput = (n: number) =>
     JSON.stringify({ total_credit: n, user_id: 1, user_name: '', vip_level: 'maestro' });
+  const ANON_OUTPUT = JSON.stringify({ total_credit: 0, user_id: 0, user_name: '', vip_level: '' });
   const balanceOf = async (stdout: string): Promise<number> => {
     mockCliOk(stdout);
     const r = await dreaminaProvider.fetchQuota(makeConfig());
@@ -228,6 +232,15 @@ describe('dreaminaProvider', () => {
     expect(await balanceOf(ZERO_OUTPUT)).toBe(5420); // first zero held
     expect(await balanceOf(ZERO_OUTPUT)).toBe(0); // persistent → genuine
     expect(await balanceOf(ZERO_OUTPUT)).toBe(0); // stays accepted
+  });
+
+  it('reports auth_expired on the anonymous logged-out shape instead of 0 credits', async () => {
+    // live 2026-10-27: expired CLI login exits 0 and answers
+    // {total_credit:0, user_id:0, vip_level:""} — must not read as bankrupt.
+    mockCliOk(ANON_OUTPUT);
+    const r = await dreaminaProvider.fetchQuota(makeConfig());
+    expect(r.status).toBe('auth_expired');
+    expect(r.error).toContain('relogin');
   });
 
   it('accepts a zero with no prior history immediately', async () => {
