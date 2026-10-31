@@ -101,13 +101,18 @@ const PROFILE_URL = 'https://api.anthropic.com/api/oauth/profile';
 /**
  * org type "claude_pro"/"claude_max"/"claude_ultra" → "Pro"/"Max"/"Ultra"
  * (the 2026-10 tier rename keeps the claude_ prefix, so generic capitalize
- * survives it); falls back to the account booleans. Max/Pro come in rate
- * variants — rate_limit_tier "default_claude_max_20x" appends the multiplier
- * so the dashboard distinguishes "Max 20X" from "Max 5X".
+ * survives it); falls back to the account booleans.
+ *
+ * Marketing rename lags the API: the former "Max 20X" is now sold as
+ * "Ultra" (user-confirmed on their own account, 2026-10-31), but the
+ * backend still answers claude_max + rate_limit_tier default_claude_max_20x.
+ * Map that known pair to "Ultra" instead of showing a dead tier name; other
+ * rate variants keep the multiplier suffix ("Pro 5X") until renamed.
  */
 function planFromProfile(p: ClaudeProfileResponse): string | null {
   let plan: string | null = null;
   const orgType = p.organization?.organization_type;
+  const rateTier = p.organization?.rate_limit_tier;
   if (typeof orgType === 'string' && orgType.startsWith('claude_')) {
     const tier = orgType.slice('claude_'.length);
     if (tier) plan = tier[0]!.toUpperCase() + tier.slice(1);
@@ -117,9 +122,10 @@ function planFromProfile(p: ClaudeProfileResponse): string | null {
     else if (p.account?.has_claude_pro) plan = 'Pro';
   }
   if (!plan) return null;
-  const rateTier = p.organization?.rate_limit_tier;
-  const variant =
-    typeof rateTier === 'string' ? /(?:^|_)([0-9]+x)(?:$|_)/i.exec(rateTier) : null;
+  if (typeof rateTier === 'string' && /max_20x/i.test(rateTier)) {
+    return 'Ultra';
+  }
+  const variant = typeof rateTier === 'string' ? /(?:^|_)([0-9]+x)(?:$|_)/i.exec(rateTier) : null;
   if (variant) plan += ' ' + variant[1]!.toUpperCase();
   return plan;
 }

@@ -447,9 +447,11 @@ describe('claudeProvider', () => {
     });
   });
 
-  it('labels the plan with the rate multiplier: Max 20X, and maps claude_ultra to Ultra', async () => {
+  it('maps the renamed Max 20X tier to Ultra, and claude_ultra stays Ultra', async () => {
     // profile org type keeps the claude_ prefix through the 2026-10 rename;
-    // rate_limit_tier carries the variant ("default_claude_max_20x").
+    // rate_limit_tier carries the variant ("default_claude_max_20x") — the
+    // backend lags the marketing rename (Max 20X is now sold as Ultra,
+    // user-confirmed 2026-10-31), so the known pair maps to "Ultra".
     fetchSpy
       .mockResolvedValueOnce({
         ok: true, status: 200,
@@ -465,7 +467,7 @@ describe('claudeProvider', () => {
         }),
       });
     const max20 = await claudeProvider.fetchQuota(makeConfig());
-    expect(max20.plan).toBe('Max 20X');
+    expect(max20.plan).toBe('Ultra');
 
     fetchSpy
       .mockResolvedValueOnce({
