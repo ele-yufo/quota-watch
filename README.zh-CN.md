@@ -103,7 +103,7 @@ claude mcp add quota-watch --transport http https://<公网IP>:3737/mcp \
 
 | 渠道 | 窗口 | 凭据 |
 |---|---|---|
-| Claude Code | 5h session、7d weekly(+sonnet) | 复用 `~/.claude/.credentials.json`,自动刷新 |
+| Claude Code | 窗口随套餐:weekly(+细分池);Max 20X 已无 5h 窗口(Anthropic 2026-10 取消),低档保留 5h | 复用 `~/.claude/.credentials.json`,自动刷新 |
 | Codex | 5h session、7d weekly | 复用 `~/.codex/auth.json` —— 即你的 **ChatGPT** 登录;显示的是 ChatGPT 套餐(Plus/Pro)里的 Codex 额度,自动刷新 |
 | GLM-CN | 5h session、7d weekly | Coding Plan API key |
 | OpenCode Go | 5h session、7d weekly、1mo monthly | Console API key（`OPENCODE_API_KEY`；美元级精确窗口）——遗留 `auth` cookie + workspace id 仍可用 |

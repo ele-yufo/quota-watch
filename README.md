@@ -123,7 +123,7 @@ security notes.
 
 | Provider | Windows | Credentials |
 |---|---|---|
-| Claude Code | 5h session, 7d weekly (+sonnet) | reuses `~/.claude/.credentials.json`, auto-refresh |
+| Claude Code | windows follow your plan: weekly (+scoped pools); Max 20X has no 5h window (removed by Anthropic 2026-10), lower tiers keep 5h | reuses `~/.claude/.credentials.json`, auto-refresh |
 | Codex | 5h session, 7d weekly | reuses `~/.codex/auth.json` — your **ChatGPT** login; surfaces your ChatGPT plan's (Plus/Pro) Codex quota, auto-refresh |
 | GLM-CN | 5h session, 7d weekly | Coding Plan API key |
 | OpenCode Go | 5h session, 7d weekly, 1mo monthly | Console API key (`OPENCODE_API_KEY`; USD-precise windows) — legacy `auth` cookie + workspace id still accepted |

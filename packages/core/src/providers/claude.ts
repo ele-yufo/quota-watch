@@ -93,21 +93,35 @@ function clearCooldown(providerId: string): void {
 
 interface ClaudeProfileResponse {
   account?: { has_claude_max?: boolean; has_claude_pro?: boolean };
-  organization?: { organization_type?: string };
+  organization?: { organization_type?: string; rate_limit_tier?: string };
 }
 
 const PROFILE_URL = 'https://api.anthropic.com/api/oauth/profile';
 
-/** org type "claude_pro" → "Pro"; falls back to the account booleans. */
+/**
+ * org type "claude_pro"/"claude_max"/"claude_ultra" → "Pro"/"Max"/"Ultra"
+ * (the 2026-10 tier rename keeps the claude_ prefix, so generic capitalize
+ * survives it); falls back to the account booleans. Max/Pro come in rate
+ * variants — rate_limit_tier "default_claude_max_20x" appends the multiplier
+ * so the dashboard distinguishes "Max 20X" from "Max 5X".
+ */
 function planFromProfile(p: ClaudeProfileResponse): string | null {
+  let plan: string | null = null;
   const orgType = p.organization?.organization_type;
   if (typeof orgType === 'string' && orgType.startsWith('claude_')) {
     const tier = orgType.slice('claude_'.length);
-    if (tier) return tier[0]!.toUpperCase() + tier.slice(1);
+    if (tier) plan = tier[0]!.toUpperCase() + tier.slice(1);
   }
-  if (p.account?.has_claude_max) return 'Max';
-  if (p.account?.has_claude_pro) return 'Pro';
-  return null;
+  if (!plan) {
+    if (p.account?.has_claude_max) plan = 'Max';
+    else if (p.account?.has_claude_pro) plan = 'Pro';
+  }
+  if (!plan) return null;
+  const rateTier = p.organization?.rate_limit_tier;
+  const variant =
+    typeof rateTier === 'string' ? /(?:^|_)([0-9]+x)(?:$|_)/i.exec(rateTier) : null;
+  if (variant) plan += ' ' + variant[1]!.toUpperCase();
+  return plan;
 }
 
 async function fetchPlan(headers: Record<string, string>): Promise<string | null> {

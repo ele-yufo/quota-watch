@@ -422,4 +422,61 @@ describe('claudeProvider', () => {
     expect(result.windows[0].remainingPct).toBe(0);
     expect(result.windows[0].used).toBe(100);
   });
+  // ── 2026-10 tier rename & 5h removal (Max 20X) ────────────────────
+
+  it('maps five_hour null to weekly-only windows (Max 20X dropped the 5h limit)', async () => {
+    // live 2026-10-31: Max 20X usage response carries five_hour: null — the
+    // old behavior would have surfaced a stale session row; mapWindows must
+    // skip it and keep only the weekly window.
+    fetchSpy.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve({
+        five_hour: null,
+        seven_day: { utilization: 23, resets_at: '2026-11-07T11:00:00Z' },
+        seven_day_sonnet: null,
+      }),
+    });
+    const result = await claudeProvider.fetchQuota(makeConfig());
+    expect(result.status).toBe('ok');
+    expect(result.windows).toHaveLength(1);
+    expect(result.windows[0]).toMatchObject({
+      name: 'weekly (7d)',
+      used: 23,
+      unit: 'percent',
+    });
+  });
+
+  it('labels the plan with the rate multiplier: Max 20X, and maps claude_ultra to Ultra', async () => {
+    // profile org type keeps the claude_ prefix through the 2026-10 rename;
+    // rate_limit_tier carries the variant ("default_claude_max_20x").
+    fetchSpy
+      .mockResolvedValueOnce({
+        ok: true, status: 200,
+        json: () => Promise.resolve({
+          five_hour: null,
+          seven_day: { utilization: 5, resets_at: '2026-11-07T11:00:00Z' },
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true, status: 200,
+        json: () => Promise.resolve({
+          organization: { organization_type: 'claude_max', rate_limit_tier: 'default_claude_max_20x' },
+        }),
+      });
+    const max20 = await claudeProvider.fetchQuota(makeConfig());
+    expect(max20.plan).toBe('Max 20X');
+
+    fetchSpy
+      .mockResolvedValueOnce({
+        ok: true, status: 200,
+        json: () => Promise.resolve({ seven_day: { utilization: 1, resets_at: '2026-11-07T11:00:00Z' } }),
+      })
+      .mockResolvedValueOnce({
+        ok: true, status: 200,
+        json: () => Promise.resolve({ organization: { organization_type: 'claude_ultra' } }),
+      });
+    const ultra = await claudeProvider.fetchQuota(makeConfig());
+    expect(ultra.plan).toBe('Ultra');
+  });
 });
