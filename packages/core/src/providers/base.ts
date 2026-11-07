@@ -77,50 +77,123 @@ export type FetchJsonResult<T> =
 const DEFAULT_TIMEOUT_MS = 15_000;
 
 /**
+ * Network-level failures worth retrying. Undici pools keep-alive sockets and
+ * never retries on its own; when an idle pooled socket is dropped upstream
+ * (FlClash keeps idle connections 15s, node switches kill all of them), the
+ * next reuse surfaces as ECONNRESET/EPIPE and the whole poll fails. The first
+ * failure evicts the dead socket, so an immediate retry gets a fresh
+ * connection — that converts proxy jitter from "provider goes red" into noise.
+ * HTTP-status failures are NOT retried here: they carry provider semantics
+ * (429 Retry-After, 401 auth_expired) that callers act on.
+ */
+const RETRYABLE_NET_CODES = new Set([
+  'ECONNRESET',
+  'EPIPE',
+  'ECONNABORTED',
+  'UND_ERR_SOCKET',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'EAI_AGAIN',
+]);
+const RETRY_DELAYS_MS = [300, 800];
+
+function netErrorCode(err: unknown): string | null {
+  if (!(err instanceof Error)) return null;
+  const cause = err.cause as { code?: unknown } | undefined;
+  if (cause && typeof cause.code === 'string') return cause.code;
+  const code = (err as NodeJS.ErrnoException).code;
+  return typeof code === 'string' ? code : null;
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/**
  * fetch + JSON parse with timeout, never throws.
  * status is null for network-level failures (DNS, refused, timeout).
+ * Idempotent (GET/HEAD) requests get up to 2 quick retries on retryable
+ * network errors; timeouts and HTTP statuses are returned as-is.
  */
 export async function fetchJson<T>(
   url: string,
   init: RequestInit = {},
   timeoutMs: number = DEFAULT_TIMEOUT_MS,
 ): Promise<FetchJsonResult<T>> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await globalThis.fetch(url, { ...init, signal: controller.signal });
-    if (!res.ok) {
-      // Retry-After may be delta-seconds or an HTTP date — support both.
-      const raw = res.headers?.get?.('retry-after');
-      let retryAfterMs: number | undefined;
-      if (raw) {
-        const sec = Number(raw);
-        if (Number.isFinite(sec)) retryAfterMs = sec * 1000;
-        else {
-          const at = Date.parse(raw);
-          if (Number.isFinite(at)) retryAfterMs = Math.max(0, at - Date.now());
-        }
+  const method = (init.method ?? 'GET').toUpperCase();
+  const idempotent = method === 'GET' || method === 'HEAD';
+
+  let attempt = 0;
+  for (;;) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let res: FetchJsonResult<T>;
+    try {
+      res = await attemptFetchJson<T>(url, init, controller);
+    } catch (err) {
+      // Clear this attempt's timer before any backoff sleep so a stale
+      // timeout can't fire mid-retry (review P3).
+      clearTimeout(timer);
+      const code = netErrorCode(err);
+      if (
+        idempotent &&
+        attempt < RETRY_DELAYS_MS.length &&
+        code !== null &&
+        RETRYABLE_NET_CODES.has(code)
+      ) {
+        await sleep(RETRY_DELAYS_MS[attempt++]);
+        continue;
+      }
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return { ok: false, status: null, error: `Request timed out after ${timeoutMs}ms` };
       }
       return {
         ok: false,
-        status: res.status,
-        error: `HTTP ${res.status}: ${res.statusText}`,
-        ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+        status: null,
+        error: (err instanceof Error ? err.message : String(err)) + (code ? ` (${code})` : ''),
       };
     }
-    try {
-      return { ok: true, status: res.status, data: (await res.json()) as T };
-    } catch {
+    clearTimeout(timer);
+    return res;
+  }
+}
+
+/**
+ * One attempt: fetch + status/Retry-After handling + JSON parse. Network-level
+ * errors (including aborts) propagate as exceptions so the retry loop in
+ * fetchJson can classify and optionally re-attempt them.
+ */
+async function attemptFetchJson<T>(
+  url: string,
+  init: RequestInit,
+  controller: AbortController,
+): Promise<FetchJsonResult<T>> {
+  const res = await globalThis.fetch(url, { ...init, signal: controller.signal });
+  if (!res.ok) {
+    // Retry-After may be delta-seconds or an HTTP date — support both.
+    const raw = res.headers?.get?.('retry-after');
+    let retryAfterMs: number | undefined;
+    if (raw) {
+      const sec = Number(raw);
+      if (Number.isFinite(sec)) retryAfterMs = sec * 1000;
+      else {
+        const at = Date.parse(raw);
+        if (Number.isFinite(at)) retryAfterMs = Math.max(0, at - Date.now());
+      }
+    }
+    return {
+      ok: false,
+      status: res.status,
+      error: `HTTP ${res.status}: ${res.statusText}`,
+      ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+    };
+  }
+  try {
+    return { ok: true, status: res.status, data: (await res.json()) as T };
+  } catch (err) {
+    // A body read fails two ways: the payload isn't JSON (parse error for the
+    // caller) or the socket died mid-body (network error — rethrow so the
+    // retry loop can re-attempt instead of masking it as a parse error).
+    if (err instanceof SyntaxError) {
       return { ok: false, status: res.status, error: 'Invalid JSON in response body' };
     }
-  } catch (err) {
-    if (err instanceof DOMException && err.name === 'AbortError') {
-      return { ok: false, status: null, error: `Request timed out after ${timeoutMs}ms` };
-    }
-    const cause = err instanceof Error ? err.cause as { code?: unknown } | undefined : undefined;
-    const code = typeof cause?.code === 'string' ? ` (${cause.code})` : '';
-    return { ok: false, status: null, error: (err instanceof Error ? err.message : String(err)) + code };
-  } finally {
-    clearTimeout(timer);
+    throw err;
   }
 }

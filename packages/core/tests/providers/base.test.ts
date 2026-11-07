@@ -139,4 +139,76 @@ describe('fetchJson', () => {
     expect(res.ok).toBe(false);
     if (!res.ok) expect(res.error).toMatch(/timed out/i);
   });
+
+  it('retries a retryable reset once and succeeds on the fresh socket', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockRejectedValueOnce(new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ a: 1 }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const res = await fetchJson<{ a: number }>('https://x.test/api');
+    expect(res.ok).toBe(true);
+    if (res.ok) expect(res.data.a).toBe(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('gives up after exhausting retries on persistent resets', async () => {
+    const fetchMock = vi.fn().mockRejectedValue(
+      new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const res = await fetchJson('https://x.test/api');
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.error).toBe('fetch failed (ECONNRESET)');
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not retry non-idempotent requests', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockRejectedValueOnce(new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } }))
+      .mockResolvedValueOnce(new Response('{}', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const res = await fetchJson('https://x.test/api', { method: 'POST' });
+    expect(res.ok).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not retry connection refused — service down is not jitter', async () => {
+    const fetchMock = vi.fn().mockRejectedValue(
+      new TypeError('fetch failed', { cause: { code: 'ECONNREFUSED' } }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const res = await fetchJson('https://x.test/api');
+    expect(res.ok).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries a socket death mid-body instead of masking it as a parse error', async () => {
+    const dyingBody = {
+      ok: true,
+      status: 200,
+      headers: new Headers(),
+      json: () =>
+        Promise.reject(new TypeError('terminated', { cause: { code: 'UND_ERR_SOCKET' } })),
+    } as unknown as Response;
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(dyingBody)
+      .mockResolvedValueOnce(new Response(JSON.stringify({ a: 2 }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const res = await fetchJson<{ a: number }>('https://x.test/api');
+    expect(res.ok).toBe(true);
+    if (res.ok) expect(res.data.a).toBe(2);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('still reports invalid JSON without retrying', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response('<html>', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const res = await fetchJson('https://x.test/api');
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.error).toMatch(/JSON/i);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
 });
