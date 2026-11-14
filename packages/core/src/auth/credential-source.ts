@@ -10,7 +10,7 @@
  */
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
-import { homedir, platform } from "node:os";
+import { homedir, platform, userInfo } from "node:os";
 import { join } from "node:path";
 
 export type TokenSource = "claude-cli" | "codex-cli" | "antigravity-cli" | "grok-cli";
@@ -155,22 +155,35 @@ function readClaudeKeychainCredentials(): ResolvedTokens | null {
     const ttl = keychainCache.tokens ? KEYCHAIN_OK_MS : KEYCHAIN_FAIL_MS;
     if (Date.now() - keychainCache.readAt < ttl) return keychainCache.tokens;
   }
-  const readSecret = (service: string) =>
-    execFileSync("security", ["find-generic-password", "-s", service, "-w"], {
+  const readSecret = (service: string, extra: string[] = []) =>
+    execFileSync("security", ["find-generic-password", ...extra, "-s", service, "-w"], {
       encoding: "utf-8",
       stdio: ["ignore", "pipe", "ignore"],
       timeout: 5000,
     });
-  // Cheap path first: probe the legacy entry alone. When it still holds the
-  // OAuth blob (the common healthy case) we never pay for dump-keychain.
-  // The expensive enumerate-and-probe path only runs while credentials are
-  // missing, and its worst-case event-loop stall (dump + 5s per suffixed
-  // entry) is bounded by the 30min failure cache.
-  let tokens = probeKeychainServices([KEYCHAIN_SERVICE_PREFIX], readSecret);
+  // Claude Code (2.1.325 binary) writes its OAuth entry with account = the
+  // local username, but several items can share the service name: a decoy
+  // without claudeAiOauth (observed live: account "unknown" holding only
+  // mcpOAuth) makes the account-less lookup return the wrong item, and the
+  // provider reads as not_configured while the CLI itself keeps working.
+  // Probe account-scoped first, then the account-less legacy name, then the
+  // suffixed variants. Cheap paths run before dump-keychain; the expensive
+  // enumerate-and-probe only runs while credentials are missing, and its
+  // worst-case event-loop stall is bounded by the 30min failure cache.
+  const username = userInfo().username;
+  let tokens = probeKeychainServices([KEYCHAIN_SERVICE_PREFIX], (service) =>
+    readSecret(service, ["-a", username]),
+  );
+  if (!tokens) {
+    tokens = probeKeychainServices(
+      [KEYCHAIN_SERVICE_PREFIX],
+      (service) => readSecret(service),
+    );
+  }
   if (!tokens) {
     tokens = probeKeychainServices(
       claudeKeychainServiceNames().slice(1),
-      readSecret,
+      (service) => readSecret(service),
     );
   }
   keychainCache = { tokens, readAt: Date.now() };
