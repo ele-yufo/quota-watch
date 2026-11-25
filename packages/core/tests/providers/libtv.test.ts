@@ -133,7 +133,7 @@ describe('libtvProvider', () => {
     expect(libtvProvider.minPollIntervalMs).toBe(60_000);
   });
 
-  it('maps the live shapes into a period window and an account-wide balance', async () => {
+  it('maps the live shapes into the grant, the gift pool and an account-wide balance', async () => {
     mockApi();
     const quota = await libtvProvider.fetchQuota(makeConfig());
 
@@ -152,6 +152,18 @@ describe('libtvProvider', () => {
         unlimited: false,
       },
       {
+        // everything outside the grant: 159020 − 92000 = 67020, of which 42639 is left
+        name: 'gift credits',
+        kind: 'unknown',
+        used: 24381,
+        total: 67020,
+        unit: 'credits',
+        remaining: 42639,
+        remainingPct: (42639 / 67020) * 100,
+        resetAt: null,
+        unlimited: false,
+      },
+      {
         name: 'balance (credits)',
         kind: 'balance',
         used: 0,
@@ -163,6 +175,69 @@ describe('libtvProvider', () => {
         unlimited: false,
       },
     ]);
+  });
+
+  // ── The pool that actually moves ────────────────────────────────────
+  //
+  // Live 2026-11-26: 356 credits of generation came out of freeUsablePower
+  // and left the grant untouched at 92000. A bar on the grant alone read
+  // "0% used" all day while credits were being spent.
+
+  const attrWith = (attr: Record<string, unknown>) => ({
+    name: '至尊版VIP-92000积分 12个月',
+    accountLevelName: '至尊版VIP',
+    effective: true,
+    attr,
+  });
+
+  it('spending shows on the gift bar while the grant stays untouched', async () => {
+    const windows = await fetchWindows({
+      account: accountWith(
+        attrWith({
+          usedPower: 24737,
+          rechargeUsablePower: 0,
+          freeUsablePower: 42283,
+          totalPower: 159020,
+          usablePower: 134283,
+        }),
+      ),
+    });
+    const byName = Object.fromEntries(windows.map((w) => [w.name, w]));
+    expect(byName['member credits (1mo)'].used).toBe(0);
+    expect(byName['gift credits'].used).toBe(24737);
+    expect(byName['gift credits'].remaining).toBe(42283);
+    expect(byName['balance (credits)'].total).toBe(134283);
+  });
+
+  it('never shows more gift credits left than the pool holds', async () => {
+    const windows = await fetchWindows({
+      account: accountWith(attrWith({ totalPower: 159020, freeUsablePower: 70000, rechargeUsablePower: 0 })),
+    });
+    const gift = windows.find((w) => w.name === 'gift credits')!;
+    expect(gift.total).toBe(67020);
+    expect(gift.used).toBe(0);
+    expect(gift.remainingPct).toBe(100);
+  });
+
+  it('drops the gift window rather than guessing when recharge credits are in play', async () => {
+    // a recharged pool has no known cap, so "everything outside the grant" is no longer the gift pool
+    const windows = await fetchWindows({
+      account: accountWith(attrWith({ totalPower: 200000, freeUsablePower: 42283, rechargeUsablePower: 20000, usablePower: 134283 })),
+    });
+    expect(windows.map((w) => w.name)).toEqual(['member credits (1mo)', 'balance (credits)']);
+  });
+
+  it('no gift window when there is nothing outside the grant', async () => {
+    const windows = await fetchWindows({
+      account: accountWith(attrWith({ totalPower: 92000, freeUsablePower: 0, rechargeUsablePower: 0, usablePower: 92000 })),
+    });
+    expect(windows.map((w) => w.name)).toEqual(['member credits (1mo)', 'balance (credits)']);
+  });
+
+  it('no gift window when the account carries no pool figures to derive it from', async () => {
+    // a missing figure must not read as an empty pool, nor as a full one
+    const windows = await fetchWindows({ account: accountWith(attrWith({ usablePower: 134639 })) });
+    expect(windows.map((w) => w.name)).toEqual(['member credits (1mo)', 'balance (credits)']);
   });
 
   it('sends the stored login as the token header to both member endpoints', async () => {

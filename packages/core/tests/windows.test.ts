@@ -51,10 +51,11 @@ describe('classifyWindowKind', () => {
 });
 
 describe('ordering', () => {
-  it('orders session < day < week < month < balance < unknown', () => {
-    const kinds: WindowKind[] = ['unknown', 'balance', 'month', 'week', 'day', 'session'];
+  it('orders session < day < week < month < unknown < balance', () => {
+    // a balance is a current amount, not consumption, so it sits below every bar
+    const kinds: WindowKind[] = ['balance', 'unknown', 'month', 'week', 'day', 'session'];
     const sorted = [...kinds].sort(compareWindowKind);
-    expect(sorted).toEqual(['session', 'day', 'week', 'month', 'balance', 'unknown']);
+    expect(sorted).toEqual(['session', 'day', 'week', 'month', 'unknown', 'balance']);
   });
 
   it('WINDOW_KIND_ORDER covers every kind exactly once', () => {

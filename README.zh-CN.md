@@ -112,7 +112,7 @@ claude mcp add quota-watch --transport http https://<公网IP>:3737/mcp \
 | Grok | 月度 credits | 复用 `grok login` / cliproxyapi 共享的 xAI OAuth 存储(`~/.cli-proxy-api/xai-*.json`),自动刷新 |
 | Command Code | 5h session、7d weekly、1mo monthly(credits) | GOAT/Pro/Max 计划 API key（`user_…`）;每轮轮询实时读取 `~/.shell_env` 的 `$COMMANDCODE_API_KEY`（DB 值仅回退） |
 | Dreamina | 积分余额(+ VIP 档位) | 复用官方 `dreamina` CLI 自己的 OAuth 登录态——积分 API 带请求签名,只有二进制能签,适配器跑 `dreamina user_credit` |
-| LibTV | 每期会员积分(1mo,带重置时间)+ 账户总可用积分 | 复用官方 `libtv` CLI 的登录态(`~/.libtv/credentials.json`,或 `$LIBTV_TOKEN`——与 CLI 的优先级一致)。CLI 本身不报积分,适配器用这份登录态直接调 LibTV 自己的会员接口;接口无公开文档,对方改了需要跟着修 |
+| LibTV | 每期会员积分(1mo,带重置时间)+ 赠送积分(生成优先扣这个池子)+ 账户总可用积分 | 复用官方 `libtv` CLI 的登录态(`~/.libtv/credentials.json`,或 `$LIBTV_TOKEN`——与 CLI 的优先级一致)。CLI 本身不报积分,适配器用这份登录态直接调 LibTV 自己的会员接口;接口无公开文档,对方改了需要跟着修。赠送积分接口不报总量——进度条按「会员额度之外的全部积分」推算;一旦账户里有充值积分就不再显示这条,不猜 |
 | DeepSeek | 账户余额(CNY/USD) | 按量付费 API key;每轮轮询实时读取 `~/.shell_env` 的 `$DEEPSEEK_API_KEY`（DB 值仅回退） |
 | OpenRouter | 累计 credits vs 用量 | 按量付费 API key;每轮轮询实时读取 `~/.shell_env` 的 `$OPENROUTER_API_KEY`（DB 值仅回退） |
 | AIHubMix | 账户余额(USD) | console.aihubmix.com → 设置里的系统访问令牌(Manage Key);sk- 推理 key 查不了余额 |

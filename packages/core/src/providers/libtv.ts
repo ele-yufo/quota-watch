@@ -11,12 +11,13 @@
  *     currentPower is THIS period's grant {total, balance, expireTime,
  *     nextResetTime}, all epoch seconds
  *   GET /api/www/member/account — account-wide totals in `attr` (usablePower
- *     = every pool: membership + free + recharged) and the tier name
- *     (accountLevelName)
+ *     = every pool: membership + free + recharged, with totalPower / usedPower
+ *     / freeUsablePower beside it) and the tier name (accountLevelName)
  *
- * The two answer with different scopes, so each contributes a window: the
- * grant as a month-kind usage window with its reset time, the account-wide
- * total as a balance window (gift and recharged credits exist only there).
+ * The two answer with different scopes, so each contributes what it knows:
+ * the grant as a month-kind usage window with its reset time, the gift pool
+ * (drained first — the one spending actually moves) as a progress window, and
+ * the account-wide total as a balance window.
  *
  * Auth death never reaches the HTTP status: a dead token still gets 200 with
  * {code: 401, msg: "未登录"} — the envelope code is what decides.
@@ -52,7 +53,7 @@ interface MemberPowerList {
 interface MemberAccount {
   accountLevelName?: unknown;
   name?: unknown;
-  attr?: { usablePower?: unknown } | null;
+  attr?: { usablePower?: unknown; totalPower?: unknown; freeUsablePower?: unknown; rechargeUsablePower?: unknown } | null;
 }
 
 interface Failure {
@@ -106,9 +107,13 @@ async function callMemberApi<T>(
   return { ok: true, data: body.data ?? null };
 }
 
-/** One month-kind window per membership package that has a grant this period. */
-function memberWindows(list: MemberPowerList | null | undefined): QuotaWindow[] {
+/** One month-kind window per membership package that has a grant this period, plus the grants' combined size. */
+function memberWindows(list: MemberPowerList | null | undefined): {
+  windows: QuotaWindow[];
+  granted: number;
+} {
   const windows: QuotaWindow[] = [];
+  let granted = 0;
   for (const member of list?.list ?? []) {
     const grant = member.currentPower;
     const total = count(grant?.total);
@@ -120,6 +125,7 @@ function memberWindows(list: MemberPowerList | null | undefined): QuotaWindow[] 
     // unused, never as negative usage.
     const cap = Math.max(total, balance);
     if (cap <= 0) continue;
+    granted += cap;
     windows.push({
       // Window names key the snapshot history: two active packages must not collide.
       name: windows.length === 0 ? MEMBER_WINDOW : `${MEMBER_WINDOW} #${windows.length + 1}`,
@@ -133,7 +139,48 @@ function memberWindows(list: MemberPowerList | null | undefined): QuotaWindow[] 
       unlimited: false,
     });
   }
-  return windows;
+  return { windows, granted };
+}
+
+/**
+ * Gift credits — the pool LibTV drains first. Observed live (2026-11-26): 356
+ * credits of generation moved freeUsablePower by exactly that much and left
+ * the membership grant untouched at its full 92000, so a bar on the grant
+ * alone never moves while gift credits remain. The pool reports no cap of its
+ * own; it is what is left of everything outside the grant (totalPower minus
+ * the grant).
+ */
+const GIFT_WINDOW = 'gift credits';
+
+function giftWindow(
+  account: MemberAccount | null | undefined,
+  granted: number,
+): QuotaWindow[] {
+  const totalPower = count(account?.attr?.totalPower);
+  const free = count(account?.attr?.freeUsablePower);
+  const recharge = count(account?.attr?.rechargeUsablePower);
+  if (totalPower === null || free === null || recharge === null) return [];
+  // A recharge pool has no known cap, so "everything outside the grant" would
+  // no longer describe the gift pool — don't guess.
+  if (recharge !== 0) return [];
+  const total = totalPower - granted;
+  if (total <= 0) return [];
+  const remaining = Math.min(free, total);
+  return [
+    {
+      name: GIFT_WINDOW,
+      // No time-class fits a depletable pool: 'unknown' still renders as a
+      // progress bar, which is what makes spending visible at all.
+      kind: 'unknown',
+      used: total - remaining,
+      total,
+      unit: 'credits',
+      remaining,
+      remainingPct: (remaining / total) * 100,
+      resetAt: null,
+      unlimited: false,
+    },
+  ];
 }
 
 /** Account-wide usable credits — a current remaining amount, so total = remaining (used 0). */
@@ -209,7 +256,12 @@ export const libtvProvider: ProviderAdapter = {
       return quotaError('libtv', config, 'error', failures[0]!.error);
     }
 
-    const windows = [...memberWindows(powers.data), ...balanceWindow(account.data)];
+    const { windows: member, granted } = memberWindows(powers.data);
+    const windows = [
+      ...member,
+      ...giftWindow(account.data, granted),
+      ...balanceWindow(account.data),
+    ];
     if (windows.length === 0) {
       return quotaError(
         'libtv',

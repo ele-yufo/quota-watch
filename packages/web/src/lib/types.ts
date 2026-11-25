@@ -7,14 +7,15 @@
 /** Mirror of core WindowKind. */
 export type WindowKind = 'session' | 'day' | 'week' | 'month' | 'balance' | 'unknown';
 
-/** Mirror of core WINDOW_KIND_ORDER — tighter window first. */
+/** Mirror of core WINDOW_KIND_ORDER — time-boxed windows first, a period-less
+ *  usage pool next, a plain balance last. */
 export const WINDOW_KIND_ORDER: Record<WindowKind, number> = {
   session: 0,
   day: 1,
   week: 2,
   month: 3,
-  balance: 4,
-  unknown: 5,
+  unknown: 4,
+  balance: 5,
 };
 
 /** Mirror of core windowKindLabel — compact chip labels. */

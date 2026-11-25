@@ -13,14 +13,16 @@
 
 export type WindowKind = 'session' | 'day' | 'week' | 'month' | 'balance' | 'unknown';
 
-/** Display rank: tighter window first. */
+/** Display rank: time-boxed windows first, then a period-less usage pool
+ *  (LibTV's gift credits — still a depleting bar), and a plain balance last
+ *  since it is a current amount, not consumption. */
 export const WINDOW_KIND_ORDER: Record<WindowKind, number> = {
   session: 0,
   day: 1,
   week: 2,
   month: 3,
-  balance: 4,
-  unknown: 5,
+  unknown: 4,
+  balance: 5,
 };
 
 /** Compact label for chips / column headers. */
