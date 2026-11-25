@@ -123,7 +123,7 @@ security notes.
 
 | Provider | Windows | Credentials |
 |---|---|---|
-| Claude Code | windows follow your plan: weekly (+scoped pools); Ultra (formerly Max 20X) has no 5h window — removed by Anthropic 2026-10; lower tiers keep 5h | reuses `~/.claude/.credentials.json`, auto-refresh. The usage endpoint is rate-limited per account and shared with Claude Code itself: a 429/403 is a timed wait (shown as 等待重试, never as a failure) that honours `Retry-After`, the same discipline Claude Code's own reader keeps |
+| Claude Code | windows follow your plan: weekly (+scoped pools); Ultra (formerly Max 20X) has no 5h window — removed by Anthropic 2026-10; lower tiers keep 5h | reuses `~/.claude/.credentials.json`, auto-refresh. The usage endpoint is rate-limited per account and shared with Claude Code itself: a 429/403 is a timed wait (shown as 等待重试, never as a failure) that honours `Retry-After`, the same discipline Claude Code's own reader keeps. A 401 on a still-valid login is treated the same way; the login itself is refreshed only once it has expired by its own record (~8h unused) |
 | Codex | 5h session, 7d weekly | reuses `~/.codex/auth.json` — your **ChatGPT** login; surfaces your ChatGPT plan's (Plus/Pro) Codex quota, auto-refresh |
 | GLM-CN | 5h session, 7d weekly | Coding Plan API key |
 | OpenCode Go | 5h session, 7d weekly, 1mo monthly | Console API key (`OPENCODE_API_KEY`; USD-precise windows) — legacy `auth` cookie + workspace id still accepted |

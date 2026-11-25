@@ -423,33 +423,46 @@ describe('claudeProvider', () => {
 
   // ── Rejected logins (401) ──────────────────────────────────────────
   //
-  // A 401 is either a dead login (the refresh path fixes it) or the endpoint
-  // refusing a good one (only a wait helps). What happens to a FRESH login
-  // tells them apart.
+  // The login's own recorded expiry tells a dead login from an endpoint that
+  // is refusing a good one — and a good login is never refreshed.
 
-  it('a 401 is auth_expired first — the refresh path gets its chance', async () => {
+  it('a 401 on a still-valid login is the endpoint refusing: wait an hour, ask nothing', async () => {
+    // live 2026-11-25: 401 for 10–25 min after every throttle wait, with the
+    // login unexpired and Claude Code idle. Refreshing the shared login here
+    // would be a needless write, once per episode.
+    const cfg = makeConfig({
+      id: 'claude-valid',
+      credentials: { token: 'login-a', tokenExpiresAt: String(Date.now() + 3600_000) },
+    });
     fetchSpy.mockResolvedValue(unauthorized);
 
-    const result = await claudeProvider.fetchQuota(makeConfig());
-    expect(result.status).toBe('auth_expired');
-    expect(result.error).toBe('HTTP 401: Unauthorized');
-  });
-
-  it('a 401 on a freshly refreshed login means the endpoint is refusing: wait an hour, ask nothing', async () => {
-    const cfg = makeConfig({ id: 'claude-fresh', credentials: { token: 'old-login' } });
-    fetchSpy.mockResolvedValue(unauthorized);
-    expect((await claudeProvider.fetchQuota(cfg)).status).toBe('auth_expired');
-
-    // token-manager refreshed the login in between — and it was refused again
-    cfg.credentials.token = 'fresh-login';
     const result = await claudeProvider.fetchQuota(cfg);
     expect(result.status).toBe('rate_limited');
-    expect(result.error).toContain('freshly refreshed');
+    expect(result.error).toContain('still-valid login');
     expect(Date.parse(result.retryAt!) - Date.now()).toBeGreaterThan(3_500_000);
 
     fetchSpy.mockClear();
     expect((await claudeProvider.fetchQuota(cfg)).status).toBe('rate_limited');
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('a 401 on a login expired by its record is handed to the refresh path', async () => {
+    // ~8h with nobody using it: the one case where quota-watch refreshes
+    const cfg = makeConfig({
+      id: 'claude-expired',
+      credentials: { token: 'login-old', tokenExpiresAt: String(Date.now() - 1000) },
+    });
+    fetchSpy.mockResolvedValue(unauthorized);
+
+    expect((await claudeProvider.fetchQuota(cfg)).status).toBe('auth_expired');
+  });
+
+  it('a login with no recorded expiry is auth_expired first — the refresh path gets its chance', async () => {
+    fetchSpy.mockResolvedValue(unauthorized);
+
+    const result = await claudeProvider.fetchQuota(makeConfig());
+    expect(result.status).toBe('auth_expired');
+    expect(result.error).toBe('HTTP 401: Unauthorized');
   });
 
   it('a login refused three times with no refresh possible gets the same hour', async () => {

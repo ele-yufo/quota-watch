@@ -80,47 +80,46 @@ const MAX_THROTTLE_MS = 60 * 60_000;
 /** How long the official client remembers an auth rejection for. */
 const AUTH_REJECTED_MS = 60 * 60_000;
 
-// ── Rejected logins ────────────────────────────────────────────────────
+// ── Rejected logins (401) ──────────────────────────────────────────────
 //
-// A 401 on this endpoint has two very different causes. Either the login is
-// really dead — expired, or rotated by another reader and never written back
-// (Claude Code's own reader handles "401 during another read's token
-// refresh") — which the refresh path fixes at once. Or the endpoint is
-// refusing a perfectly good login, as it did for 10–25 min after every
-// throttle wait on 2026-11-25. They are told apart by what happens to a
-// FRESH login: one that was just refreshed and is still refused means the
-// endpoint, and the official client's answer to that is to remember the
-// rejection for an hour and not ask again. A login that keeps being refused
-// with no refresh possible gets the same hour, instead of a 401 every 5 min.
+// A 401 on this endpoint has two very different causes, and the login's own
+// recorded expiry tells them apart without another request:
+//
+//   still valid by its record → there is nothing to refresh; the endpoint
+//     is refusing a good login (seen live for 10–25 min after every throttle
+//     wait on 2026-11-25). The official client remembers an auth rejection
+//     for an hour and does not ask again; so do we. Refreshing here would be
+//     a needless write to the shared login, once per episode.
+//
+//   expired (or no expiry recorded) → a dead login. auth_expired hands off
+//     to the refresh path, exactly what Claude Code does on its next launch.
+//     This is the only case in which quota-watch refreshes the login: after
+//     ~8h with nobody using it. If it keeps being refused with no refresh
+//     possible, the same hour's wait applies instead of a 401 every 5 min.
 
-interface Rejection {
-  fingerprint: string;
-  count: number;
-}
-
-const rejections = new Map<string, Rejection>();
+/** A login expiring within this window counts as expired, not "still valid". */
+const EXPIRY_SLACK_MS = 5 * 60_000;
 const REPEATED_REJECTION_LIMIT = 3;
+const rejections = new Map<string, number>();
 
-/** Two logins apart without keeping them: a non-crypto hash plus the length. */
-function loginFingerprint(token: string): string {
-  let hash = 5381;
-  for (let i = 0; i < token.length; i++) hash = ((hash << 5) + hash + token.charCodeAt(i)) | 0;
-  return `${(hash >>> 0).toString(16)}:${token.length}`;
+/** True when the login is not expired by its own recorded expiry. */
+function loginStillValid(config: ProviderConfig): boolean {
+  const expiresAt = Number(config.credentials.tokenExpiresAt);
+  return Number.isFinite(expiresAt) && expiresAt - Date.now() > EXPIRY_SLACK_MS;
 }
 
-function rejectedLogin(config: ProviderConfig, token: string, error: string): ProviderQuota {
-  const fingerprint = loginFingerprint(token);
-  const prior = rejections.get(config.id);
-  if (prior && prior.fingerprint !== fingerprint) {
-    rejections.delete(config.id);
-    return waitOut(
-      config,
-      'Anthropic refused a freshly refreshed login (HTTP 401) — waiting 1h before asking again; ' +
-        'if this persists, run `claude` to log in again',
-      AUTH_REJECTED_MS,
-    );
-  }
-  const count = (prior?.count ?? 0) + 1;
+function refusedLogin(config: ProviderConfig): ProviderQuota {
+  rejections.delete(config.id);
+  return waitOut(
+    config,
+    'Anthropic refused a still-valid login (HTTP 401) — waiting 1h before asking again; ' +
+      'if this persists, run `claude` to log in again',
+    AUTH_REJECTED_MS,
+  );
+}
+
+function rejectedLogin(config: ProviderConfig, error: string): ProviderQuota {
+  const count = (rejections.get(config.id) ?? 0) + 1;
   if (count >= REPEATED_REJECTION_LIMIT) {
     rejections.delete(config.id);
     return waitOut(
@@ -130,7 +129,7 @@ function rejectedLogin(config: ProviderConfig, token: string, error: string): Pr
       AUTH_REJECTED_MS,
     );
   }
-  rejections.set(config.id, { fingerprint, count });
+  rejections.set(config.id, count);
   return quotaError('claude', config, 'auth_expired', error);
 }
 
@@ -334,9 +333,8 @@ export const claudeProvider: ProviderAdapter = {
       }
       consecutiveThrottle.delete(config.id); // a non-throttle answer breaks the streak
       if (res.status === 401) {
-        // auth_expired hands off to the refresh path; see rejectedLogin for
-        // how a refused fresh login becomes an hour's wait.
-        return rejectedLogin(config, token, res.error);
+        // see "Rejected logins" above: an unexpired login is never refreshed
+        return loginStillValid(config) ? refusedLogin(config) : rejectedLogin(config, res.error);
       }
       if (res.status !== null) {
         return quotaError('claude', config, httpStatusToQuotaStatus(res.status), res.error);

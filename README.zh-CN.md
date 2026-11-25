@@ -103,7 +103,7 @@ claude mcp add quota-watch --transport http https://<公网IP>:3737/mcp \
 
 | 渠道 | 窗口 | 凭据 |
 |---|---|---|
-| Claude Code | 窗口随套餐:weekly(+细分池);Ultra(原 Max 20X)已无 5h 窗口(Anthropic 2026-10 取消),低档保留 5h | 复用 `~/.claude/.credentials.json`,自动刷新。用量接口按账号限流、且与 Claude Code 自己共用额度:遇到 429/403 是有明确结束时间的等待(显示为「上游限流,等待重试」,不算失败),按服务端给的 `Retry-After` 退避,与 Claude Code 自己的读取逻辑同一套纪律 |
+| Claude Code | 窗口随套餐:weekly(+细分池);Ultra(原 Max 20X)已无 5h 窗口(Anthropic 2026-10 取消),低档保留 5h | 复用 `~/.claude/.credentials.json`,自动刷新。用量接口按账号限流、且与 Claude Code 自己共用额度:遇到 429/403 是有明确结束时间的等待(显示为「上游限流,等待重试」,不算失败),按服务端给的 `Retry-After` 退避,与 Claude Code 自己的读取逻辑同一套纪律;登录本身未过期却收到 401 时同样只等待、不续期——仅当登录按自身记录已过期(约 8 小时无人使用)才续期一次 |
 | Codex | 5h session、7d weekly | 复用 `~/.codex/auth.json` —— 即你的 **ChatGPT** 登录;显示的是 ChatGPT 套餐(Plus/Pro)里的 Codex 额度,自动刷新 |
 | GLM-CN | 5h session、7d weekly | Coding Plan API key |
 | OpenCode Go | 5h session、7d weekly、1mo monthly | Console API key（`OPENCODE_API_KEY`；美元级精确窗口）——遗留 `auth` cookie + workspace id 仍可用 |
