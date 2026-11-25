@@ -172,6 +172,40 @@ describe('antigravityProvider (native Cloud Code API)', () => {
     const result = await antigravityProvider.fetchQuota(makeConfig({ token: 'tok-1' }));
     expect(result.account).toBe('antigravity-main');
   });
+
+  // Live 2026-11-25: the IDE had signed out, so its local server answered
+  // "You are not logged into Antigravity" — and the channel showed only the
+  // fallback's long-expired-token 401 for a day.
+  it('when both paths fail, leads with the IDE path’s reason', async () => {
+    localMock.fetchLocalQuotaSummary.mockRejectedValueOnce(
+      new Error(
+        'RetrieveUserQuotaSummary failed (HTTP 500: internal: failed to get load code assist response: ' +
+          'error getting token source: You are not logged into Antigravity.)',
+      ),
+    );
+    fetchSpy.mockResolvedValue(new Response('unauthorized', { status: 401 }));
+
+    const result = await antigravityProvider.fetchQuota(makeConfig({ token: 'dead' }));
+
+    // the fallback still decides the status — token-manager's refresh path is unchanged
+    expect(result.status).toBe('auth_expired');
+    expect(result.windows).toEqual([]);
+    expect(result.error).toBe(
+      'IDE: RetrieveUserQuotaSummary failed (HTTP 500: internal: failed to get load code assist response: ' +
+        'error getting token source: You are not logged into Antigravity.); cloud fallback: HTTP 401',
+    );
+  });
+
+  it('not_configured names why the IDE path failed too', async () => {
+    localMock.fetchLocalQuotaSummary.mockRejectedValueOnce(
+      new Error('no port answered like a Connect endpoint'),
+    );
+    const result = await antigravityProvider.fetchQuota(makeConfig());
+    expect(result.status).toBe('not_configured');
+    expect(result.error).toBe(
+      'IDE: no port answered like a Connect endpoint; cloud fallback: no token on disk — open the IDE, or run `antigravity-usage login` once',
+    );
+  });
 });
 
 describe('antigravityProvider (LOCAL mode)', () => {

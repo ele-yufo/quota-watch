@@ -4,6 +4,7 @@ import {
   parseProcessList,
   parseListenPorts,
   parseUserStatus,
+  connectErrorDetail,
 } from '../../src/providers/antigravity-local.js';
 
 const PS_ROW =
@@ -142,5 +143,34 @@ describe('parseQuotaSummary', () => {
     const partial = parseQuotaSummary({ groups: [{ displayName: 'G', buckets: [{ bucketId: 'a' }, { bucketId: 'b', window: '5h', remainingFraction: 0.5 }] }] });
     expect(partial).toHaveLength(1);
     expect(partial[0]!.bucketId).toBe('b');
+  });
+});
+
+describe('connectErrorDetail', () => {
+  // The envelope a signed-out IDE's language server answers the quota RPC
+  // with (HTTP 500), observed live 2026-11-25.
+  const envelope = {
+    code: 'internal',
+    message:
+      'internal: failed to get load code assist response: error getting token source: ' +
+      'You are not logged into Antigravity. (error ID: 3F2A1B.9C8D7E:0001)',
+  };
+
+  it("surfaces the server's own message, minus the support error id", () => {
+    expect(connectErrorDetail(envelope)).toBe(
+      ': internal: failed to get load code assist response: error getting token source: You are not logged into Antigravity.',
+    );
+  });
+
+  it('keeps a message that carries no error id', () => {
+    expect(connectErrorDetail({ code: 'unavailable', message: 'server is starting' })).toBe(': server is starting');
+  });
+
+  it('is empty when the reply carried no usable message', () => {
+    expect(connectErrorDetail(null)).toBe('');
+    expect(connectErrorDetail('internal')).toBe('');
+    expect(connectErrorDetail({ code: 'internal' })).toBe('');
+    expect(connectErrorDetail({ message: '   ' })).toBe('');
+    expect(connectErrorDetail({ message: 500 })).toBe('');
   });
 });

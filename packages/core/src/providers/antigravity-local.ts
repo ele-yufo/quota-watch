@@ -185,6 +185,21 @@ function connectRequest<T>(opts: ConnectRequestOptions): Promise<{ status: numbe
   });
 }
 
+/**
+ * The server's own reason from a failed Connect reply — {code, message} — as
+ * a ": reason" suffix, so a caller reports "You are not logged into
+ * Antigravity" instead of a bare HTTP 500. The trailing "(error ID: …)" is a
+ * support correlation id that means nothing here; dropped. Empty when the
+ * reply carried no message.
+ */
+export function connectErrorDetail(data: unknown): string {
+  if (typeof data !== 'object' || data === null) return '';
+  const message = (data as { message?: unknown }).message;
+  if (typeof message !== 'string') return '';
+  const text = message.replace(/\s*\(error ID:[^)]*\)\s*$/, '').trim();
+  return text ? `: ${text}` : '';
+}
+
 async function probePort(port: number, csrfToken?: string): Promise<LocalEndpoint | null> {
   for (const scheme of ['https', 'http'] as const) {
     const baseUrl = `${scheme}://127.0.0.1:${port}`;
@@ -309,7 +324,7 @@ export async function fetchLocalUserStatus(): Promise<LocalUserStatus> {
       throw new LocalUnavailableError(`CSRF token rejected (HTTP ${status})`);
     }
     if (status < 200 || status >= 300 || data === null) {
-      throw new LocalUnavailableError(`GetUserStatus failed (HTTP ${status})`);
+      throw new LocalUnavailableError(`GetUserStatus failed (HTTP ${status}${connectErrorDetail(data)})`);
     }
     return parseUserStatus(data);
   } catch (err) {
@@ -381,7 +396,9 @@ export async function fetchLocalQuotaSummary(): Promise<QuotaBucket[]> {
       throw new LocalUnavailableError(`CSRF token rejected (HTTP ${status})`);
     }
     if (status < 200 || status >= 300 || data === null) {
-      throw new LocalUnavailableError(`RetrieveUserQuotaSummary failed (HTTP ${status})`);
+      throw new LocalUnavailableError(
+        `RetrieveUserQuotaSummary failed (HTTP ${status}${connectErrorDetail(data)})`,
+      );
     }
     return parseQuotaSummary(data);
   } catch (err) {

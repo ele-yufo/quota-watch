@@ -125,7 +125,7 @@ async function fetchGoogle(config: ProviderConfig): Promise<ProviderQuota> {
       'antigravity',
       config,
       'not_configured',
-      'Antigravity IDE not running and no token on disk — open the IDE, or run `antigravity-usage login` once',
+      'no token on disk — open the IDE, or run `antigravity-usage login` once',
     );
   }
 
@@ -183,9 +183,19 @@ export const antigravityProvider: ProviderAdapter = {
   async fetchQuota(config: ProviderConfig): Promise<ProviderQuota> {
     try {
       return await fetchLocal(config);
-    } catch {
-      // IDE not running / port moved / CSRF rotated — use the OAuth path.
-      return fetchGoogle(config);
+    } catch (localErr) {
+      // IDE not running / port moved / CSRF rotated / IDE signed out — use the OAuth path.
+      const fallback = await fetchGoogle(config);
+      if (fallback.status === 'ok') return fallback;
+      // The fallback fails for the duller reason: its token is only as fresh as
+      // the last `antigravity-usage login`, so it 401s long after whatever
+      // actually happened. Reported alone that hid "You are not logged into
+      // Antigravity" behind a bare "HTTP 401" for a day (live 2026-11-25) —
+      // lead with why the IDE path failed. The fallback still decides the
+      // status, so token-manager's refresh path is unchanged.
+      const localReason = localErr instanceof Error ? localErr.message : String(localErr);
+      const fallbackReason = (fallback.error ?? fallback.status).trim().replace(/:$/, '');
+      return { ...fallback, error: `IDE: ${localReason}; cloud fallback: ${fallbackReason}` };
     }
   },
 };
