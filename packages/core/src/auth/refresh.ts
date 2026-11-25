@@ -19,7 +19,6 @@ import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import {
-  antigravityTokensPath,
   claudeKeychainServiceNames,
   grokTokensPath,
 } from "./credential-source.js";
@@ -91,30 +90,6 @@ const SPECS: RefreshSpec[] = [
       t.refresh_token = tokens.refreshToken;
       raw.tokens = t;
       raw.last_refresh = new Date().toISOString();
-    },
-  },
-  {
-    // Community antigravity-usage CLI token store (Google OAuth). The Google
-    // installed-app client_id/secret belong to that CLI, not to quota-watch, so
-    // we don't ship them — set ANTIGRAVITY_OAUTH_CLIENT_SECRET (and, if it ever
-    // changes, ANTIGRAVITY_OAUTH_CLIENT_ID) to enable proactive refresh. Without
-    // them, quota-watch still reads the token the CLI already refreshed on disk;
-    // it just can't refresh it itself.
-    slug: "antigravity",
-    tokenUrl: "https://oauth2.googleapis.com/token",
-    clientId:
-      process.env.ANTIGRAVITY_OAUTH_CLIENT_ID ??
-      "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com",
-    clientSecret: process.env.ANTIGRAVITY_OAUTH_CLIENT_SECRET,
-    bodyKind: "form",
-    expiresDefaultSec: 3600,
-    filePath: () => antigravityTokensPath(),
-    readRefreshToken: (raw) =>
-      typeof raw.refreshToken === "string" ? raw.refreshToken : undefined,
-    writeTokens: (raw, tokens) => {
-      raw.accessToken = tokens.accessToken;
-      raw.refreshToken = tokens.refreshToken;
-      raw.expiresAt = tokens.expiresAt;
     },
   },
   {

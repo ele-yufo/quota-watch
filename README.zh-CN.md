@@ -28,7 +28,7 @@
 
 ## 亮点
 
-- 🛰 **14 家原生集成** —— Claude Code、Codex(即你 ChatGPT 套餐里的 Codex 额度)、GLM、OpenCode Go、Kimi、Antigravity、Grok、Command Code,以及 Dreamina(即梦积分)、LibTV 和 DeepSeek、OpenRouter、AIHubMix、OrcaRouter 的按量付费余额。直连各家 HTTP 接口轮询(两处例外:Antigravity 兜底复用社区 antigravity-usage 的一次性登录凭证;Dreamina 积分 API 带签名,由其官方 CLI 代查)。GitHub Copilot 在路线图上。
+- 🛰 **14 家原生集成** —— Claude Code、Codex(即你 ChatGPT 套餐里的 Codex 额度)、GLM、OpenCode Go、Kimi、Antigravity、Grok、Command Code,以及 Dreamina(即梦积分)、LibTV 和 DeepSeek、OpenRouter、AIHubMix、OrcaRouter 的按量付费余额。直连各家 HTTP 接口轮询(两处例外:Antigravity 读的是运行中编辑器自己的本地服务;Dreamina 积分 API 带签名,由其官方 CLI 代查)。GitHub Copilot 在路线图上。
 - ⚡ **近实时** —— 用量变动时约 10 秒刷新,空闲时自动降频。GLM 一超配额你几秒就看到,不是等半小时。
 - 🧭 **统一模型** —— 每个配额窗口带「类型」(session · day · week · month · balance),`5h`/`7d`/`1mo` 在每个端都按同一顺序呈现。
 - 🔀 **每个订阅独立开关** —— 停掉某个订阅即停止采集并从看板隐藏,随时在 setup 页恢复。
@@ -153,7 +153,8 @@ daemon API 对回环客户端免认证;非回环(局域网/公网)客户端需�
 
 ## 隐私
 
-- **Claude / Codex / Antigravity / LibTV** 复用官方 CLI 已在磁盘上存好的 token —— 无需粘贴。前三家由 quota-watch 就地刷新;LibTV 的登录态以 `libtv login` 最后写入的为准(过期后重新登录)。
+- **Claude / Codex / LibTV** 复用官方 CLI 已在磁盘上存好的 token —— 无需粘贴。前两家由 quota-watch 就地刷新;LibTV 的登录态以 `libtv login` 最后写入的为准(过期后重新登录)。
+- **Antigravity** 不保存任何 token:配额读的是运行中编辑器自己的本地服务,quota-watch 不会为它向 Google 发任何请求。
 - 你提供的凭据(GLM / Kimi / OpenCode Go)只写进本机 `~/.quota-watch/data.db`(权限 600)。
 - 凭据只留在本地,只用于调各家自己的配额接口,从不上传。网页只收到凭据的**字段名**。
 

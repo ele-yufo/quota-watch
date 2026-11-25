@@ -22,7 +22,6 @@ export interface ProviderAuthMeta {
   cliSource?:
     | "claude-cli"
     | "codex-cli"
-    | "antigravity-cli"
     | "grok-cli"
     | "dreamina-cli"
     | "libtv-cli";
@@ -112,13 +111,13 @@ export const PROVIDER_AUTH_META: ProviderAuthMeta[] = [
     ],
   },
   {
-    // Native Google Cloud Code client; reuses the community CLI's token store.
+    // Read straight off the running IDE's language server: nothing to
+    // configure, no credential file, no request to Google.
     slug: "antigravity",
     displayName: "Antigravity",
     authKind: "oauth-file",
     displayPriority: -28,
-    cliSource: "antigravity-cli",
-    cliLoginHint: "装一次社区 CLI 并登录：`npm i -g antigravity-usage && antigravity-usage login`",
+    cliLoginHint: "无需配置：打开 Antigravity 编辑器并保持登录，配额直接读编辑器本身",
   },
   {
     // xAI OAuth; reuses the token store the grok CLI / cliproxyapi share.

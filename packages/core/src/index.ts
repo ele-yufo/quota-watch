@@ -29,8 +29,6 @@ export {
   resolveCliTokens,
   readClaudeCliCredentials,
   readCodexCliCredentials,
-  readAntigravityCliCredentials,
-  antigravityTokensPath,
   readGrokCliCredentials,
   grokTokensPath,
   readLibtvCliCredentials,

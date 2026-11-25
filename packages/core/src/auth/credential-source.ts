@@ -4,8 +4,6 @@
  * Anthropic/OpenAI don't issue OAuth client_ids to third parties, so we can't
  * run our own OAuth flow for claude/codex. Instead we reuse the tokens the
  * official CLIs (Claude Code, Codex) already logged in and refresh on disk.
- * Antigravity follows the same pattern via the community `antigravity-usage`
- * CLI's token store (the user runs `antigravity-usage login` once).
  * The TokenManager layers proactive refresh on top of this.
  */
 import { execFileSync } from "node:child_process";
@@ -16,7 +14,6 @@ import { join } from "node:path";
 export type TokenSource =
   | "claude-cli"
   | "codex-cli"
-  | "antigravity-cli"
   | "grok-cli"
   | "libtv-cli";
 
@@ -249,67 +246,6 @@ export function readCodexCliCredentials(): ResolvedTokens | null {
   });
 }
 
-// ── Antigravity (community antigravity-usage CLI token store) ─────────
-
-/** Platform config dir of the antigravity-usage CLI. */
-export function antigravityUsageConfigDir(): string {
-  const os = platform();
-  if (os === "darwin") return join(homedir(), "Library", "Application Support", "antigravity-usage");
-  if (os === "win32") {
-    return join(process.env.APPDATA ?? join(homedir(), "AppData", "Roaming"), "antigravity-usage");
-  }
-  return join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "antigravity-usage");
-}
-
-/**
- * Newest accounts/<email>/tokens.json under the antigravity-usage config dir.
- * Multiple logged-in accounts: most recently refreshed one wins.
- */
-export function antigravityTokensPath(): string | null {
-  const accountsDir = join(antigravityUsageConfigDir(), "accounts");
-  let entries: string[];
-  try {
-    entries = readdirSync(accountsDir);
-  } catch {
-    return null;
-  }
-  let best: { path: string; mtime: number } | null = null;
-  for (const entry of entries) {
-    const candidate = join(accountsDir, entry, "tokens.json");
-    try {
-      const mtime = statSync(candidate).mtimeMs;
-      if (!best || mtime > best.mtime) best = { path: candidate, mtime };
-    } catch {
-      // account dir without tokens.json — skip
-    }
-  }
-  return best?.path ?? null;
-}
-
-/**
- * antigravity-usage tokens.json — {accessToken, refreshToken, expiresAt(ms), email, projectId}.
- * Produced by `antigravity-usage login` (Google OAuth); we reuse + refresh it.
- */
-export function readAntigravityCliCredentials(): ResolvedTokens | null {
-  const path = antigravityTokensPath();
-  if (!path) return null;
-  return readWithCache(path, (raw) => {
-    const d = JSON.parse(raw) as Record<string, unknown>;
-    const accessToken = d.accessToken;
-    if (typeof accessToken !== "string" || !accessToken) return null;
-    const extra: Record<string, string> = {};
-    if (typeof d.email === "string") extra.email = d.email;
-    if (typeof d.projectId === "string") extra.projectId = d.projectId;
-    return {
-      accessToken,
-      refreshToken: typeof d.refreshToken === "string" ? d.refreshToken : undefined,
-      expiresAt: typeof d.expiresAt === "number" ? d.expiresAt : undefined,
-      source: "antigravity-cli",
-      extra,
-    };
-  });
-}
-
 // ── Grok (xAI OAuth token stores) ──────────────────────────────────────
 
 /**
@@ -431,8 +367,6 @@ export function resolveCliTokens(providerSlug: string): ResolvedTokens | null {
       return readClaudeCliCredentials();
     case "codex":
       return readCodexCliCredentials();
-    case "antigravity":
-      return readAntigravityCliCredentials();
     case "grok":
       return readGrokCliCredentials();
     case "libtv":
