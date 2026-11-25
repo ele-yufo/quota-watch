@@ -25,7 +25,11 @@ export async function GET(req: Request) {
     );
   }
   try {
-    return Response.json(buildQuotaResponse(db));
+    // No intermediary may serve a stored copy: the page re-reads this every
+    // 10s precisely because the numbers move.
+    return Response.json(buildQuotaResponse(db), {
+      headers: { 'Cache-Control': 'no-store' },
+    });
   } finally {
     db.close();
   }

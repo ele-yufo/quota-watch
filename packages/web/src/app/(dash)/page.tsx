@@ -18,6 +18,34 @@ const REFRESH_MS = 10_000;
 // silently kill the interval, the button and the visibility refresh at once.
 const FETCH_TIMEOUT_MS = 15_000;
 
+// Opening the page or coming back to it should show just-collected numbers.
+// The periodic read only re-reads what the daemon stored, and the daemon
+// idles at one poll a minute (Claude: one every five) — so what was on screen
+// could trail reality by that long until ↻ was pressed by hand. Entering
+// now forces one poll, exactly like pressing ↻: at most one a minute, shared
+// across reloads through sessionStorage. Unlike the old 60s timer this is
+// event-driven, so it never doubles the daemon's cadence, and the daemon's
+// per-provider floors still protect rate-limited upstreams.
+const AUTO_POLL_MIN_GAP_MS = 60_000;
+const AUTO_POLL_KEY = "quota-watch.lastAutoPoll";
+
+/** True when a poll on entry is due; records it so returns and reloads inside the gap don't poll again. */
+function claimAutoPoll(now: number = Date.now()): boolean {
+  let last = 0;
+  try {
+    last = Number(sessionStorage.getItem(AUTO_POLL_KEY)) || 0;
+  } catch {
+    /* storage unavailable — treat as never polled */
+  }
+  if (now - last < AUTO_POLL_MIN_GAP_MS) return false;
+  try {
+    sessionStorage.setItem(AUTO_POLL_KEY, String(now));
+  } catch {
+    /* best effort — dedupe only */
+  }
+  return true;
+}
+
 function fetchCapped(input: string, init?: RequestInit): Promise<Response> {
   // Caller-provided signal wins (the poll POST uses a 35s cap — spreading
   // init after the default would silently downgrade it to 15s).
@@ -138,18 +166,26 @@ export default function Page() {
   );
 
   useEffect(() => {
-    refresh();
+    // Read what's stored at once, then — once a minute at most — make the
+    // daemon collect now so the first thing on screen is current.
+    const onEnter = () => {
+      if (document.hidden) return;
+      void refresh();
+      if (claimAutoPoll()) void pollNow();
+    };
+    onEnter();
     const id = setInterval(refresh, REFRESH_MS);
     // Returning to the tab (phone especially) should show fresh data at once.
-    const onVisible = () => {
-      if (!document.hidden) void refresh();
-    };
-    document.addEventListener("visibilitychange", onVisible);
+    // pageshow covers a back/forward-cache restore: the page is reused without
+    // remounting, and visibilitychange need not fire for it.
+    document.addEventListener("visibilitychange", onEnter);
+    window.addEventListener("pageshow", onEnter);
     return () => {
       clearInterval(id);
-      document.removeEventListener("visibilitychange", onVisible);
+      document.removeEventListener("visibilitychange", onEnter);
+      window.removeEventListener("pageshow", onEnter);
     };
-  }, [refresh]);
+  }, [refresh, pollNow]);
 
   // The drawer's provider disappeared from the latest data (removed in setup,
   // or its rows pruned) — close it instead of showing the frozen snapshot.

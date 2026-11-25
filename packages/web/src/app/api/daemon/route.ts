@@ -16,5 +16,9 @@ export async function GET(req: Request) {
     return Response.json({ running: false, error: `health returned ${res.status}` });
   }
   const health = await res.json();
-  return Response.json({ running: true, ...(health ?? {}) });
+  // Liveness must never be served from a cache.
+  return Response.json(
+    { running: true, ...(health ?? {}) },
+    { headers: { 'Cache-Control': 'no-store' } },
+  );
 }
