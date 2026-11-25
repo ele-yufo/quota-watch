@@ -79,7 +79,7 @@ For agent harnesses, `quota-watch mcp` serves two MCP tools over stdio:
 | Tool | What it answers |
 |---|---|
 | `get_quota_overview` | All channels: windows, remaining %, resets, burn predictions, last-poll freshness |
-| `recommend_channel` | Headroom-ranked channel list for dispatching a task (staleness- and error-aware). Media-credit accounts such as LibTV are listed but never ranked — their credits don't buy model dispatch |
+| `recommend_channel` | Headroom-ranked channel list for dispatching a task (staleness- and error-aware). Media-credit accounts such as LibTV are listed but never ranked — their credits don't buy model dispatch. A channel waiting out upstream rate limits is still ranked on its last reading while that is under 2h old — the reason says so |
 
 Register it with your harness, e.g. Claude Code:
 
@@ -123,12 +123,12 @@ security notes.
 
 | Provider | Windows | Credentials |
 |---|---|---|
-| Claude Code | windows follow your plan: weekly (+scoped pools); Ultra (formerly Max 20X) has no 5h window — removed by Anthropic 2026-10; lower tiers keep 5h | reuses `~/.claude/.credentials.json`, auto-refresh |
+| Claude Code | windows follow your plan: weekly (+scoped pools); Ultra (formerly Max 20X) has no 5h window — removed by Anthropic 2026-10; lower tiers keep 5h | reuses `~/.claude/.credentials.json`, auto-refresh. The usage endpoint is rate-limited per account and shared with Claude Code itself: a 429/403 is a timed wait (shown as 等待重试, never as a failure) that honours `Retry-After`, the same discipline Claude Code's own reader keeps |
 | Codex | 5h session, 7d weekly | reuses `~/.codex/auth.json` — your **ChatGPT** login; surfaces your ChatGPT plan's (Plus/Pro) Codex quota, auto-refresh |
 | GLM-CN | 5h session, 7d weekly | Coding Plan API key |
 | OpenCode Go | 5h session, 7d weekly, 1mo monthly | Console API key (`OPENCODE_API_KEY`; USD-precise windows) — legacy `auth` cookie + workspace id still accepted |
 | Kimi | 5h session, 7d weekly | Kimi Code API key |
-| Antigravity | 5h + weekly Gemini pool, 5h + weekly Claude+GPT pool | LOCAL first: reads the running IDE's language server (Connect RPC, no credentials) via `RetrieveUserQuotaSummary` — the same data the IDE's own quota UI shows; falls back to the `antigravity-usage` CLI token store (5h only) |
+| Antigravity | 5h + weekly Gemini pool, 5h + weekly Claude+GPT pool | LOCAL: reads the running IDE's language server (Connect RPC, no credentials; since IDE 2.35.1 its token arrives through the process environment) via `RetrieveUserQuotaSummary` — the same data the IDE's own quota UI shows. The IDE closed or signed out means no truthful reading, and the channel says so: the old cloud API's limits are a placeholder now and are refused |
 | Grok | monthly credits | reuses the xAI OAuth store shared by `grok login` / cliproxyapi (`~/.cli-proxy-api/xai-*.json`), auto-refresh |
 | Command Code | 5h session, 7d weekly, 1mo monthly (credits) | GOAT/Pro/Max plan API key (`user_…`); read live from `$COMMANDCODE_API_KEY` in `~/.shell_env` each poll (DB value is fallback) |
 | Dreamina | credit balance (+ VIP tier label) | reuses the official `dreamina` CLI's own OAuth login state — the credit API needs request signing only the binary implements, so the adapter runs `dreamina user_credit` (signed HTTP reimplementation is not viable) |

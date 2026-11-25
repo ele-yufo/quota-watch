@@ -77,7 +77,7 @@ open http://localhost:3000
 | 工具 | 回答什么 |
 |---|---|
 | `get_quota_overview` | 全部渠道:窗口、剩余 %、重置时间、燃烧预测、上次轮询新鲜度 |
-| `recommend_channel` | 按可派单余量排序的渠道清单(感知数据陈旧与报错);LibTV 这类素材积分账户只列出、不参与排名——它们的积分换不来模型派单 |
+| `recommend_channel` | 按可派单余量排序的渠道清单(感知数据陈旧与报错);LibTV 这类素材积分账户只列出、不参与排名——它们的积分换不来模型派单;因上游限流而等待的渠道,只要上次读数在 2 小时内仍参与排名(原因里会注明) |
 
 接入宿主示例(Claude Code):
 
@@ -103,12 +103,12 @@ claude mcp add quota-watch --transport http https://<公网IP>:3737/mcp \
 
 | 渠道 | 窗口 | 凭据 |
 |---|---|---|
-| Claude Code | 窗口随套餐:weekly(+细分池);Ultra(原 Max 20X)已无 5h 窗口(Anthropic 2026-10 取消),低档保留 5h | 复用 `~/.claude/.credentials.json`,自动刷新 |
+| Claude Code | 窗口随套餐:weekly(+细分池);Ultra(原 Max 20X)已无 5h 窗口(Anthropic 2026-10 取消),低档保留 5h | 复用 `~/.claude/.credentials.json`,自动刷新。用量接口按账号限流、且与 Claude Code 自己共用额度:遇到 429/403 是有明确结束时间的等待(显示为「上游限流,等待重试」,不算失败),按服务端给的 `Retry-After` 退避,与 Claude Code 自己的读取逻辑同一套纪律 |
 | Codex | 5h session、7d weekly | 复用 `~/.codex/auth.json` —— 即你的 **ChatGPT** 登录;显示的是 ChatGPT 套餐(Plus/Pro)里的 Codex 额度,自动刷新 |
 | GLM-CN | 5h session、7d weekly | Coding Plan API key |
 | OpenCode Go | 5h session、7d weekly、1mo monthly | Console API key（`OPENCODE_API_KEY`；美元级精确窗口）——遗留 `auth` cookie + workspace id 仍可用 |
 | Kimi | 5h session、7d weekly | Kimi Code API key |
-| Antigravity | 5h + weekly Gemini 池、5h + weekly Claude+GPT 池 | 优先读本地运行中 IDE 的 language server(Connect RPC,免凭证),走 `RetrieveUserQuotaSummary`——与 IDE 自己的配额界面同源;IDE 未开时回退 `antigravity-usage` CLI 的 token 存储(只有 5h) |
+| Antigravity | 5h + weekly Gemini 池、5h + weekly Claude+GPT 池 | 读本地运行中 IDE 的 language server(Connect RPC,免凭证;IDE 2.35.1 起令牌经进程环境变量传递),走 `RetrieveUserQuotaSummary`——与 IDE 自己的配额界面同源。IDE 关闭或掉登录时没有可信读数,渠道会如实说明:旧的云端接口如今只返回占位数据,已拒用 |
 | Grok | 月度 credits | 复用 `grok login` / cliproxyapi 共享的 xAI OAuth 存储(`~/.cli-proxy-api/xai-*.json`),自动刷新 |
 | Command Code | 5h session、7d weekly、1mo monthly(credits) | GOAT/Pro/Max 计划 API key（`user_…`）;每轮轮询实时读取 `~/.shell_env` 的 `$COMMANDCODE_API_KEY`（DB 值仅回退） |
 | Dreamina | 积分余额(+ VIP 档位) | 复用官方 `dreamina` CLI 自己的 OAuth 登录态——积分 API 带请求签名,只有二进制能签,适配器跑 `dreamina user_credit` |

@@ -3,13 +3,17 @@
  * language server over Connect RPC. No OAuth tokens, no expiry, no refresh:
  * the IDE process itself knows the quota.
  *
- * Mechanism (mirrors antigravity-usage CLI 0.2.9's local mode):
- *   1. find the `language_server` process in `ps aux`, extracting
- *      --csrf_token / --extension_server_port from its command line
+ * Mechanism (mirrors antigravity-usage CLI 0.2.9's local mode, plus what IDE
+ * 2.35.1 changed — verified live 2026-11-25):
+ *   1. find the `language_server` process in `ps aux`; its CSRF token comes
+ *      from `--csrf_token` on the command line (older IDEs) or, since 2.35.1
+ *      dropped that argument, from the process environment
+ *      (`ANTIGRAVITY_SERVER_CSRF_TOKEN`, read with `ps eww` / /proc environ)
  *   2. list its listening TCP ports (lsof on darwin, ss on linux)
- *   3. probe each port with a Connect-RPC POST until one answers like a
- *      Connect endpoint (HTTP 200/401 on GetUnleashData)
- *   4. POST GetUserStatus for email + plan credits + per-model quota
+ *   3. probe each port with a real Connect RPC (GetUserStatus) until one
+ *      answers — GetUnleashData, the old probe, 404s on 2.35.1
+ *   4. POST RetrieveUserQuotaSummary for the quota buckets, GetUserStatus
+ *      for the email
  *
  * The resolved endpoint is cached for 5 min; any request failure drops the
  * cache so the next poll re-discovers (IDE restarts change the port/token).
@@ -17,22 +21,25 @@
  * Google API path.
  */
 import { execFile } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
 import http from 'node:http';
 import https from 'node:https';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
+const readFileAsync = promisify(readFile);
 
 export class LocalUnavailableError extends Error {}
 
 const CONNECT_BASE = '/exa.language_server_pb.LanguageServerService';
-const PROBE_PATH = `${CONNECT_BASE}/GetUnleashData`;
 const STATUS_PATH = `${CONNECT_BASE}/GetUserStatus`;
 const QUOTA_SUMMARY_PATH = `${CONNECT_BASE}/RetrieveUserQuotaSummary`;
-// 401 = a real Connect endpoint rejecting a bad/missing CSRF token; a random
-// port serving something else answers 404 or doesn't speak Connect at all.
-const CONNECT_STATUSES = new Set([200, 401]);
-const PROBE_TIMEOUT_MS = 500;
+// The old probe (GetUnleashData) answers 404 since IDE 2.35.1, and the server
+// now also listens on a second local service that answers 401 to everything
+// — "200 or 401 on GetUnleashData" picked that one, and every real call was
+// rejected as a bad CSRF token for ten hours. Probe with a real RPC instead.
+const PROBE_PATH = STATUS_PATH;
+const PROBE_TIMEOUT_MS = 2000;
 const REQUEST_TIMEOUT_MS = 5000;
 const ENDPOINT_CACHE_MS = 5 * 60_000;
 
@@ -57,6 +64,8 @@ const SERVER_SIGNALS = [
   '--csrf_token',
   '--extension_server_port',
 ];
+/** A row whose command IS the server executable, not one that quotes its name. */
+const SERVER_EXECUTABLE = /\/bin\/language[-_]server(\s|$)/i;
 
 /** Extract `--name=value` or `--name value` from a command line. */
 export function extractArgument(commandLine: string, argName: string): string | null {
@@ -68,12 +77,21 @@ export function extractArgument(commandLine: string, argName: string): string | 
 
 /** Find the Antigravity language-server row in `ps aux` output. */
 export function parseProcessList(psOutput: string): AntigravityProcess | null {
-  for (const line of psOutput.split('\n')) {
+  const candidates = psOutput.split('\n').filter((line) => {
     const lower = line.toLowerCase();
-    if (!lower.includes('antigravity')) continue;
-    if (lower.includes('server installation script')) continue;
-    if (!SERVER_SIGNALS.some((s) => lower.includes(s.toLowerCase()))) continue;
+    if (!lower.includes('antigravity')) return false;
+    if (lower.includes('server installation script')) return false;
+    return SERVER_SIGNALS.some((s) => lower.includes(s));
+  });
+  // The server's own row first. The keyword test also matches any process
+  // whose command line merely quotes the words — a shell or agent running a
+  // diagnostic does — and listed first, that row hijacked detection.
+  const ordered = candidates
+    .map((line) => ({ line, isServer: SERVER_EXECUTABLE.test(line) }))
+    .sort((a, b) => Number(b.isServer) - Number(a.isServer))
+    .map((c) => c.line);
 
+  for (const line of ordered) {
     const parts = line.trim().split(/\s+/);
     if (parts.length < 11) continue;
     const pid = parseInt(parts[1]!, 10);
@@ -102,6 +120,37 @@ export function parseListenPorts(output: string): number[] {
   return ports;
 }
 
+// IDE 2.35.1 stopped passing --csrf_token on the command line: the server is
+// handed its token through the environment instead (live 2026-11-25). Until
+// this was read from there, the local path answered "missing CSRF token" on
+// every poll.
+const CSRF_ENV_VAR = 'ANTIGRAVITY_SERVER_CSRF_TOKEN';
+
+/** One NAME=value out of a process environment dump (`ps eww` output or /proc/<pid>/environ). */
+export function extractEnvValue(dump: string, name: string): string | null {
+  const match = dump.match(new RegExp(`(?:^|[\\s\\0])${name}=([^\\s\\0]+)`));
+  return match?.[1] ?? null;
+}
+
+/** Raw environment of a process, or null when it cannot be read. */
+async function readProcessEnvironment(pid: number): Promise<string | null> {
+  try {
+    if (process.platform === 'darwin') {
+      // `ps eww` appends the environment to the command line. It carries
+      // every secret the IDE inherited from the shell — it is parsed for the
+      // one name above, lives only inside this call, and is never logged.
+      const { stdout } = await execFileAsync('ps', ['eww', '-o', 'command=', '-p', String(pid)], {
+        maxBuffer: 16 * 1024 * 1024,
+      });
+      return stdout;
+    }
+    // promisify loses the encoding overload — the result is typed unknown.
+    return (await readFileAsync(`/proc/${pid}/environ`, 'utf8')) as string;
+  } catch {
+    return null;
+  }
+}
+
 async function detectProcess(): Promise<AntigravityProcess> {
   if (process.platform === 'win32') {
     throw new LocalUnavailableError('local mode not implemented on Windows');
@@ -109,7 +158,9 @@ async function detectProcess(): Promise<AntigravityProcess> {
   const { stdout } = await execFileAsync('ps', ['aux'], { maxBuffer: 4 * 1024 * 1024 });
   const found = parseProcessList(stdout);
   if (!found) throw new LocalUnavailableError('Antigravity language server not running');
-  return found;
+  if (found.csrfToken) return found;
+  const env = await readProcessEnvironment(found.pid);
+  return { ...found, csrfToken: (env && extractEnvValue(env, CSRF_ENV_VAR)) ?? undefined };
 }
 
 async function discoverPorts(pid: number): Promise<number[]> {
@@ -200,18 +251,35 @@ export function connectErrorDetail(data: unknown): string {
   return text ? `: ${text}` : '';
 }
 
+const USER_STATUS_BODY = {
+  metadata: { ideName: 'antigravity', extensionName: 'antigravity', locale: 'en' },
+};
+
+/** A 401 in the Connect service's own envelope — the endpoint, asked without a usable token. */
+export function isConnectAuthRefusal(status: number, data: unknown): boolean {
+  return (
+    status === 401 &&
+    typeof data === 'object' &&
+    data !== null &&
+    (data as { code?: unknown }).code === 'unauthenticated'
+  );
+}
+
 async function probePort(port: number, csrfToken?: string): Promise<LocalEndpoint | null> {
   for (const scheme of ['https', 'http'] as const) {
     const baseUrl = `${scheme}://127.0.0.1:${port}`;
     try {
-      const { status } = await connectRequest({
+      const { status, data } = await connectRequest({
         baseUrl,
         path: PROBE_PATH,
         csrfToken,
-        body: { wrapper_data: {} },
+        body: USER_STATUS_BODY,
         timeoutMs: PROBE_TIMEOUT_MS,
       });
-      if (CONNECT_STATUSES.has(status)) {
+      // 200 = it answered with the token; the unauthenticated envelope = the
+      // same service without one. Anything else — 404 on a retired RPC, a
+      // bare "unauthorized" from the other local service — is not it.
+      if (status === 200 || isConnectAuthRefusal(status, data)) {
         return { baseUrl, csrfToken, pid: 0 };
       }
     } catch {
@@ -311,17 +379,17 @@ export function parseUserStatus(response: unknown): LocalUserStatus {
 
 /** Full local fetch: resolve endpoint → GetUserStatus. Throws LocalUnavailableError. */
 export async function fetchLocalUserStatus(): Promise<LocalUserStatus> {
-  const endpoint = await resolveLocalEndpoint();
+    const endpoint = await resolveLocalEndpoint();
   try {
     const { status, data } = await connectRequest<unknown>({
       baseUrl: endpoint.baseUrl,
       path: STATUS_PATH,
       csrfToken: endpoint.csrfToken,
-      body: { metadata: { ideName: 'antigravity', extensionName: 'antigravity', locale: 'en' } },
+      body: USER_STATUS_BODY,
       timeoutMs: REQUEST_TIMEOUT_MS,
     });
     if (status === 401 || status === 403) {
-      throw new LocalUnavailableError(`CSRF token rejected (HTTP ${status})`);
+      throw new LocalUnavailableError(`CSRF token rejected (HTTP ${status}${connectErrorDetail(data)})`);
     }
     if (status < 200 || status >= 300 || data === null) {
       throw new LocalUnavailableError(`GetUserStatus failed (HTTP ${status}${connectErrorDetail(data)})`);
@@ -393,7 +461,9 @@ export async function fetchLocalQuotaSummary(): Promise<QuotaBucket[]> {
       timeoutMs: REQUEST_TIMEOUT_MS,
     });
     if (status === 401 || status === 403) {
-      throw new LocalUnavailableError(`CSRF token rejected (HTTP ${status})`);
+      throw new LocalUnavailableError(
+        `CSRF token rejected (HTTP ${status}${connectErrorDetail(data)})`,
+      );
     }
     if (status < 200 || status >= 300 || data === null) {
       throw new LocalUnavailableError(

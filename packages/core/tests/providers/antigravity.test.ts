@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { antigravityProvider } from '../../src/providers/antigravity.js';
+import { antigravityProvider, isPlaceholderQuota } from '../../src/providers/antigravity.js';
 import type { ProviderConfig } from '../../src/types.js';
 
 // The provider now tries the local IDE Connect-RPC path first; these tests
@@ -204,6 +204,76 @@ describe('antigravityProvider (native Cloud Code API)', () => {
     expect(result.status).toBe('not_configured');
     expect(result.error).toBe(
       'IDE: no port answered like a Connect endpoint; cloud fallback: no token on disk — open the IDE, or run `antigravity-usage login` once',
+    );
+  });
+
+  // ── The cloud fallback's placeholder ───────────────────────────────
+  //
+  // Live 2026-11-25: the cloud API answered every model "100% remaining,
+  // resets now + 5h" while the IDE's own buckets read Gemini 5h 74.8% and
+  // Claude+GPT weekly 52.5%. The old per-model quotaInfo no longer tracks the
+  // real limits — showing it would report a half-spent plan as full.
+
+  it('isPlaceholderQuota: only the every-model-full, resets-now+5h shape', () => {
+    const now = Date.UTC(2026, 10, 25, 15, 9, 54);
+    const reading = (remainingFraction: number, resetInMs = 5 * 3600_000) => ({
+      remainingFraction,
+      resetTime: new Date(now + resetInMs).toISOString(),
+    });
+    expect(isPlaceholderQuota([reading(1), reading(1), reading(1)], now)).toBe(true);
+    expect(isPlaceholderQuota([reading(1), reading(0.748)], now)).toBe(false); // a real reading
+    expect(isPlaceholderQuota([reading(1, 4 * 3600_000)], now)).toBe(false); // a real reset time
+    expect(isPlaceholderQuota([], now)).toBe(false);
+    expect(isPlaceholderQuota([{ remainingFraction: 1 }], now)).toBe(false);
+  });
+
+  it('refuses the cloud API’s placeholder limits instead of showing a full plan', async () => {
+    const now = Date.now();
+    const placeholder = Object.fromEntries(
+      ['claude-opus-4-6-thinking', 'claude-sonnet-4-6', 'gemini-3-flash'].map((id) => [
+        id,
+        { displayName: id, quotaInfo: { remainingFraction: 1, resetTime: new Date(now + 5 * 3600_000).toISOString() } },
+      ]),
+    );
+    vi.useFakeTimers();
+    vi.setSystemTime(now);
+    try {
+      fetchSpy.mockResolvedValue(okResponse(placeholder));
+      const result = await antigravityProvider.fetchQuota(makeConfig({ token: 'tok-1' }));
+      expect(result.status).toBe('error');
+      expect(result.windows).toEqual([]);
+      expect(result.error).toBe(
+        'IDE: local IDE not running; cloud fallback: cloud API answered with placeholder limits ' +
+          '(every model 100% remaining, resetting now + 5h) — not real quota',
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not send a stored login that already expired — says so, and leaves the refresh path open', async () => {
+    // while the IDE is down this would otherwise be one doomed 401 per poll
+    const expiresAt = Date.now() - 1000;
+    const result = await antigravityProvider.fetchQuota(
+      makeConfig({ token: 'stale', tokenExpiresAt: String(expiresAt) }),
+    );
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(result.status).toBe('auth_expired');
+    expect(result.error).toBe(
+      `IDE: local IDE not running; cloud fallback: stored antigravity-usage login expired at ` +
+        `${new Date(expiresAt).toISOString()} — run \`antigravity-usage login\``,
+    );
+  });
+
+  it('names the IDE’s own reason when it rejects the token (IDE 2.35.1 before the fix)', async () => {
+    localMock.fetchLocalQuotaSummary.mockRejectedValueOnce(
+      new Error('CSRF token rejected (HTTP 401: unauthenticated: missing CSRF token)'),
+    );
+    const result = await antigravityProvider.fetchQuota(makeConfig());
+    expect(result.status).toBe('not_configured');
+    expect(result.error).toBe(
+      'IDE: CSRF token rejected (HTTP 401: unauthenticated: missing CSRF token); ' +
+        'cloud fallback: no token on disk — open the IDE, or run `antigravity-usage login` once',
     );
   });
 });

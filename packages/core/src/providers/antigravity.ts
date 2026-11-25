@@ -21,6 +21,12 @@ import { fetchLocalUserStatus, fetchLocalQuotaSummary, type QuotaBucket } from '
  * RPC the IDE's own quota UI renders; the Google fallback only exposes the
  * 5h pool). The legacy monthly promptCredits field is deliberately NOT
  * surfaced — its units are inconsistent and produce nonsense readings.
+ *
+ * The fallback is a last resort, and a narrow one: since 2026-11 the cloud
+ * API's per-model quotaInfo no longer tracks this account's real limits (see
+ * isPlaceholderQuota), so a response in that shape is refused rather than
+ * shown. When the IDE is closed or signed out there is no truthful source,
+ * and the channel says so instead of displaying a full plan that isn't.
  */
 
 const API_URL = 'https://cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels';
@@ -78,6 +84,31 @@ function toWindow(name: string, pool: FamilyPool): QuotaWindow {
   return percentWindow(name, 'session', Math.round(raw * 100) / 100, pool.resetTime);
 }
 
+// ── Placeholder guard ──────────────────────────────────────────────────
+
+const PLACEHOLDER_RESET_MS = 5 * 3600_000;
+const PLACEHOLDER_TOLERANCE_MS = 10 * 60_000;
+
+/**
+ * Detect the cloud API's placeholder shape: every model at full quota with a
+ * reset exactly five hours out. Observed live 2026-11-25 on an account whose
+ * IDE read Gemini 5h 74.8% and Claude+GPT weekly 52.5% remaining — the old
+ * per-model quotaInfo no longer tracks the real limits. It is not a reading:
+ * shown as one, it reports a half-spent plan as full, which is worse than no
+ * data at all.
+ */
+export function isPlaceholderQuota(
+  models: Array<{ remainingFraction?: number; resetTime?: string }>,
+  now: number = Date.now(),
+): boolean {
+  if (models.length === 0) return false;
+  return models.every((m) => {
+    if (m.remainingFraction !== 1) return false;
+    const at = Date.parse(m.resetTime ?? '');
+    return Number.isFinite(at) && Math.abs(at - (now + PLACEHOLDER_RESET_MS)) < PLACEHOLDER_TOLERANCE_MS;
+  });
+}
+
 /** LOCAL path → ProviderQuota. Throws (caller falls back) when unavailable. */
 async function fetchLocal(config: ProviderConfig): Promise<ProviderQuota> {
   // RetrieveUserQuotaSummary is what the IDE's own settings page renders
@@ -128,6 +159,18 @@ async function fetchGoogle(config: ProviderConfig): Promise<ProviderQuota> {
       'no token on disk — open the IDE, or run `antigravity-usage login` once',
     );
   }
+  // A login that expired by its own record can only answer 401. Saying so
+  // here spares a doomed request on every poll for as long as the IDE stays
+  // down; the status is the same, so the refresh-then-retry flow still runs.
+  const expiresAt = Number(config.credentials.tokenExpiresAt);
+  if (config.credentials.tokenExpiresAt && Number.isFinite(expiresAt) && expiresAt <= Date.now()) {
+    return quotaError(
+      'antigravity',
+      config,
+      'auth_expired',
+      `stored antigravity-usage login expired at ${new Date(expiresAt).toISOString()} — run \`antigravity-usage login\``,
+    );
+  }
 
   const res = await fetchJson<FetchAvailableModelsResponse>(API_URL, {
     method: 'POST',
@@ -153,13 +196,21 @@ async function fetchGoogle(config: ProviderConfig): Promise<ProviderQuota> {
     return quotaError('antigravity', config, 'error', 'API returned no models');
   }
 
-  const { gemini, claudeGpt } = worstPool(
-    models.map(([modelId, info]) => ({
-      label: info.displayName ?? info.label ?? modelId,
-      remainingFraction: info.quotaInfo?.remainingFraction,
-      resetTime: info.quotaInfo?.resetTime,
-    })),
-  );
+  const pools = models.map(([modelId, info]) => ({
+    label: info.displayName ?? info.label ?? modelId,
+    remainingFraction: info.quotaInfo?.remainingFraction,
+    resetTime: info.quotaInfo?.resetTime,
+  }));
+  if (isPlaceholderQuota(pools)) {
+    return quotaError(
+      'antigravity',
+      config,
+      'error',
+      'cloud API answered with placeholder limits (every model 100% remaining, resetting now + 5h) — not real quota',
+    );
+  }
+
+  const { gemini, claudeGpt } = worstPool(pools);
 
   const windows: QuotaWindow[] = [];
   if (gemini) windows.push(toWindow('Gemini (5h)', gemini));
