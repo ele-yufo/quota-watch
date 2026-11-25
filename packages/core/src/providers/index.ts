@@ -21,6 +21,7 @@ export { copilotProvider } from './copilot.js';
 export { grokProvider } from './grok.js';
 export { commandcodeProvider } from './commandcode.js';
 export { dreaminaProvider } from './dreamina.js';
+export { libtvProvider } from './libtv.js';
 export { deepseekProvider } from './deepseek.js';
 export { openrouterProvider } from './openrouter.js';
 export { aihubmixProvider } from './aihubmix.js';

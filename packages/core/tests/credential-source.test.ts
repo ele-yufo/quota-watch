@@ -1,7 +1,13 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
+  libtvCredentialsPath,
   parseKeychainServiceNames,
   probeKeychainServices,
+  readLibtvCliCredentials,
+  resolveCliTokens,
 } from '../src/auth/credential-source.js';
 
 // ── parseKeychainServiceNames ───────────────────────────────────────────
@@ -75,5 +81,99 @@ describe('probeKeychainServices', () => {
     });
     expect(tokens?.accessToken).toBe('x'.repeat(40));
     expect(calls).toBe(1);
+  });
+});
+
+// ── readLibtvCliCredentials ─────────────────────────────────────────────
+
+describe('readLibtvCliCredentials', () => {
+  const saved = {
+    LIBTV_CONFIG_DIR: process.env.LIBTV_CONFIG_DIR,
+    LIBTV_TOKEN: process.env.LIBTV_TOKEN,
+  };
+  const dirs: string[] = [];
+
+  beforeEach(() => {
+    delete process.env.LIBTV_CONFIG_DIR;
+    delete process.env.LIBTV_TOKEN;
+  });
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+
+  // A fresh dir per case: the reader caches by path + mtime, and two writes
+  // inside the same millisecond would read as one unchanged file.
+  function store(contents: string | null): void {
+    const dir = mkdtempSync(join(tmpdir(), 'quota-watch-libtv-'));
+    dirs.push(dir);
+    process.env.LIBTV_CONFIG_DIR = dir;
+    if (contents !== null) writeFileSync(join(dir, 'credentials.json'), contents);
+  }
+
+  // What `libtv login` writes (live 2026-11); the token value is made up.
+  const LOGIN_FILE = JSON.stringify({
+    usertoken: 't'.repeat(44),
+    useruuid: 'u'.repeat(32),
+    webid: '1794747824201bulszkco',
+    savedAt: '2026-11-15T13:03:46.831Z',
+    activeAccountId: 326791,
+  });
+
+  it('reads the login the libtv CLI stored, webid riding along as extra', () => {
+    store(LOGIN_FILE);
+    expect(readLibtvCliCredentials()).toEqual({
+      accessToken: 't'.repeat(44),
+      source: 'libtv-cli',
+      extra: { webid: '1794747824201bulszkco' },
+    });
+    expect(libtvCredentialsPath()).toBe(join(process.env.LIBTV_CONFIG_DIR!, 'credentials.json'));
+  });
+
+  it('defaults to the CLI install dir ~/.libtv', () => {
+    expect(libtvCredentialsPath()).toBe(join(homedir(), '.libtv', 'credentials.json'));
+  });
+
+  it('returns null when the CLI was never logged in', () => {
+    store(null);
+    expect(readLibtvCliCredentials()).toBeNull();
+  });
+
+  it('returns null for a file that holds no usable usertoken', () => {
+    store('{}');
+    expect(readLibtvCliCredentials()).toBeNull();
+    store(JSON.stringify({ usertoken: '', webid: 'w' }));
+    expect(readLibtvCliCredentials()).toBeNull();
+    store('{ not json');
+    expect(readLibtvCliCredentials()).toBeNull();
+  });
+
+  it('LIBTV_TOKEN in the environment wins over the file — the CLI’s own precedence', () => {
+    store(LOGIN_FILE);
+    process.env.LIBTV_TOKEN = `  ${'e'.repeat(44)}  `;
+    // the file still supplies the webid
+    expect(readLibtvCliCredentials()).toEqual({
+      accessToken: 'e'.repeat(44),
+      source: 'libtv-cli',
+      extra: { webid: '1794747824201bulszkco' },
+    });
+  });
+
+  it('LIBTV_TOKEN alone resolves without a login file', () => {
+    store(null);
+    process.env.LIBTV_TOKEN = 'e'.repeat(44);
+    expect(readLibtvCliCredentials()).toEqual({
+      accessToken: 'e'.repeat(44),
+      source: 'libtv-cli',
+      extra: undefined,
+    });
+  });
+
+  it('resolveCliTokens routes libtv to it', () => {
+    store(LOGIN_FILE);
+    expect(resolveCliTokens('libtv')?.source).toBe('libtv-cli');
   });
 });

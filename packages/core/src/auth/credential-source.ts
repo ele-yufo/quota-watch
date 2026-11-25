@@ -13,7 +13,12 @@ import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { homedir, platform, userInfo } from "node:os";
 import { join } from "node:path";
 
-export type TokenSource = "claude-cli" | "codex-cli" | "antigravity-cli" | "grok-cli";
+export type TokenSource =
+  | "claude-cli"
+  | "codex-cli"
+  | "antigravity-cli"
+  | "grok-cli"
+  | "libtv-cli";
 
 export interface ResolvedTokens {
   accessToken: string;
@@ -354,6 +359,36 @@ export function readGrokCliCredentials(): ResolvedTokens | null {
   });
 }
 
+// ── LibTV (official libtv CLI credential store) ────────────────────────
+
+/** Credential file of the official libtv CLI — honors its LIBTV_CONFIG_DIR override. */
+export function libtvCredentialsPath(): string {
+  const baseDir = process.env.LIBTV_CONFIG_DIR?.trim() || join(homedir(), ".libtv");
+  return join(baseDir, "credentials.json");
+}
+
+/**
+ * libtv's ~/.libtv/credentials.json — {usertoken, useruuid, webid, savedAt},
+ * written by `libtv login`. The CLI sends usertoken as the `token` header on
+ * every API call (webid alongside; the server accepts a request without it),
+ * so quota-watch reuses the pair for the member endpoints the CLI itself
+ * never exposes. LIBTV_TOKEN in the environment wins over the file — the
+ * CLI's own precedence.
+ */
+export function readLibtvCliCredentials(): ResolvedTokens | null {
+  const fromFile = readWithCache(libtvCredentialsPath(), (raw) => {
+    const d = JSON.parse(raw) as Record<string, unknown>;
+    const accessToken = d.usertoken;
+    if (typeof accessToken !== "string" || !accessToken) return null;
+    const extra: Record<string, string> = {};
+    if (typeof d.webid === "string" && d.webid) extra.webid = d.webid;
+    return { accessToken, source: "libtv-cli", extra };
+  });
+  const envToken = process.env.LIBTV_TOKEN?.trim();
+  if (!envToken) return fromFile;
+  return { accessToken: envToken, source: "libtv-cli", extra: fromFile?.extra };
+}
+
 /** Resolve latest tokens for a provider slug from its CLI file. null if unavailable. */
 export function resolveCliTokens(providerSlug: string): ResolvedTokens | null {
   switch (providerSlug) {
@@ -365,6 +400,8 @@ export function resolveCliTokens(providerSlug: string): ResolvedTokens | null {
       return readAntigravityCliCredentials();
     case "grok":
       return readGrokCliCredentials();
+    case "libtv":
+      return readLibtvCliCredentials();
     default:
       return null;
   }

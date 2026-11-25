@@ -33,6 +33,8 @@ export {
   antigravityTokensPath,
   readGrokCliCredentials,
   grokTokensPath,
+  readLibtvCliCredentials,
+  libtvCredentialsPath,
   type ResolvedTokens,
   type TokenSource,
 } from './auth/credential-source.js';

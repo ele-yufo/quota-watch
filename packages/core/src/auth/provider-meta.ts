@@ -19,7 +19,13 @@ export interface ProviderAuthMeta {
   displayName: string;
   authKind: AuthKind;
   /** for oauth-file: which CLI credential file holds the tokens */
-  cliSource?: "claude-cli" | "codex-cli" | "antigravity-cli" | "grok-cli" | "dreamina-cli";
+  cliSource?:
+    | "claude-cli"
+    | "codex-cli"
+    | "antigravity-cli"
+    | "grok-cli"
+    | "dreamina-cli"
+    | "libtv-cli";
   /** for oauth-file: how the user creates that file if it's missing */
   cliLoginHint?: string;
   /** for api-key: the credential fields the adapter reads (1..n) */
@@ -30,6 +36,12 @@ export interface ProviderAuthMeta {
   available?: boolean;
   /** display ranking across surfaces (lower = earlier); default 0 = alphabetical */
   displayPriority?: number;
+  /**
+   * false = the account's quota is NOT model-dispatch headroom (media
+   * generation credits), so recommend_channel excludes it instead of ranking
+   * its time windows against coding plans. Default true.
+   */
+  dispatchable?: boolean;
 }
 
 export const PROVIDER_AUTH_META: ProviderAuthMeta[] = [
@@ -137,6 +149,21 @@ export const PROVIDER_AUTH_META: ProviderAuthMeta[] = [
     displayPriority: -1,
     cliSource: "dreamina-cli",
     cliLoginHint: "登录一次官方 CLI：`dreamina login`（配额查询直接复用 CLI 登录态）",
+  },
+  {
+    // Official libtv CLI's login (credentials.json). The CLI exposes no credit
+    // figure, so the adapter calls LibTV's own member endpoints with that
+    // login (no credential fields).
+    slug: "libtv",
+    displayName: "LibTV",
+    authKind: "oauth-file",
+    // Pinned with Dreamina (-1) above the pay-as-you-go block: membership
+    // credits, not PAYG.
+    displayPriority: -2,
+    dispatchable: false,
+    cliSource: "libtv-cli",
+    cliLoginHint:
+      "登录一次官方 CLI：`libtv login web`（配额查询直接复用 CLI 登录态）",
   },
   {
     slug: "deepseek",

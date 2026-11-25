@@ -15,6 +15,7 @@ import { z } from 'zod';
 import {
   QuotaDB,
   predictConsumption,
+  getProviderAuthMeta,
 } from '@quota-watch/core';
 
 const JSON_CONTENT = (data: unknown) => ({
@@ -135,6 +136,17 @@ export function createMcpServer(db: QuotaDB): McpServer {
       const snapshots = db.getLatestSnapshots();
 
       const ranked = providers.map((p) => {
+        // Media-generation credits (LibTV) are not dispatch headroom: their
+        // month-kind grant would otherwise rank against coding plans.
+        if (getProviderAuthMeta(p.provider)?.dispatchable === false) {
+          return {
+            providerId: p.id,
+            displayName: p.displayName,
+            providerType: p.provider,
+            score: null,
+            reasons: ['not a model-dispatch channel — quota is media-generation credits'],
+          };
+        }
         const windows = snapshots.filter((s) => s.providerId === p.id);
         // Multiple windows can share a kind (Antigravity: two weekly buckets).
         // The binding constraint is the WORST of each kind, not the first hit.
