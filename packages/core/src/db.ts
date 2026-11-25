@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import type { ProviderConfig, UsageSnapshot } from "./types.js";
 import { classifyWindowKind, type WindowKind } from "./windows.js";
+import type { HiddenWindows } from "./config.js";
 import { PROVIDER_AUTH_META } from "./auth/provider-meta.js";
 
 export type { ProviderConfig, UsageSnapshot } from "./types.js";
@@ -60,6 +61,20 @@ export function providerDisplayTier(snaps: LatestSnapshot[]): number {
         s.windowKind === "balance" && (DISPLAY_PRIORITY.get(s.providerType) ?? 0) < 0,
     );
   return pinned || snaps.some((s) => s.windowKind !== "balance") ? 0 : 1;
+}
+
+/**
+ * Drop the rows a provider's `hiddenWindows` rule names — what every surface
+ * shows. Display only: getLatestSnapshots itself stays complete, so the
+ * scheduler keeps collecting a hidden window and lifting the rule brings it
+ * back with its history intact.
+ */
+export function withoutHiddenWindows<T extends { providerType: string; windowName: string }>(
+  rows: T[],
+  hidden: HiddenWindows | undefined,
+): T[] {
+  if (!hidden) return rows;
+  return rows.filter((r) => !hidden[r.providerType]?.includes(r.windowName));
 }
 
 // ── Versioned migrations (PRAGMA user_version) ──────────────────────────

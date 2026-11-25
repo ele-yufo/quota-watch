@@ -144,12 +144,15 @@ daemon 是中枢:轮询各家、把快照存进 SQLite、对外提供一个 HTTP
 ```json
 {
   "poll": { "fastMs": 10000, "baseMs": 15000, "idleMs": 60000 },
-  "api":  { "host": "127.0.0.1", "port": 3737, "token": null }
+  "api":  { "host": "127.0.0.1", "port": 3737, "token": null },
+  "hiddenWindows": { "antigravity": ["Claude+GPT (5h)", "Claude+GPT (weekly)"] }
 }
 ```
 
 daemon API 对回环客户端免认证;非回环(局域网/公网)客户端需带
 `Authorization: Bearer <api.token>`,由 `daemon start --lan` 自动生成。
+
+`hiddenWindows` 让指定窗口不再出现在任何界面上——网页、`status` 和两个 MCP 工具(被隐藏的池子也不会再拉低该渠道的派单评分)。按「渠道标识 + 窗口完整名称」配置。只是不显示:采集照常进行,删掉这条规则,窗口连同历史一起回来。daemon 只在启动时读取这个文件,改完要重启 daemon(网页那边即时生效)。
 
 ## 隐私
 

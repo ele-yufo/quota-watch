@@ -20,7 +20,8 @@ import { createServer, type Server } from "node:https";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { readFileSync } from "node:fs";
 import type { QuotaDB } from "./db.js";
-import { sortSnapshotsForDisplay, providerDisplayTier } from "./db.js";
+import { sortSnapshotsForDisplay, providerDisplayTier, withoutHiddenWindows } from "./db.js";
+import type { HiddenWindows } from "./config.js";
 import type { QuotaScheduler } from "./scheduler.js";
 import { sortWindowsByKind } from "./windows.js";
 import { PROVIDER_AUTH_META } from "./auth/provider-meta.js";
@@ -50,6 +51,8 @@ export interface ApiServerOptions {
   token: string | null;
   /** app version reported by /health */
   version?: string;
+  /** windows left out of /quota — the app config's `hiddenWindows` */
+  hiddenWindows?: HiddenWindows;
   /**
    * TLS material. Required — the API is HTTPS-only, there is no plaintext
    * fallback. `createServer` throws if the files are unreadable. The server
@@ -106,9 +109,16 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
 }
 
 /** GET /quota response — shared shape with the web dashboard's /api/quota. */
-export function buildQuotaResponse(db: QuotaDB): QuotaApiProvider[] {
+export function buildQuotaResponse(
+  db: QuotaDB,
+  hiddenWindows?: HiddenWindows,
+): QuotaApiProvider[] {
   const providers = db.listProviders();
-  const snapshots = sortSnapshotsForDisplay(db.getLatestSnapshots());
+  // Hidden windows go before the per-provider grouping, so the display tier
+  // and the window list below both see the same set.
+  const snapshots = sortSnapshotsForDisplay(
+    withoutHiddenWindows(db.getLatestSnapshots(), hiddenWindows),
+  );
   const byPid = new Map<string, typeof snapshots>();
   for (const s of snapshots) {
     const arr = byPid.get(s.providerId) ?? [];
@@ -193,7 +203,7 @@ export function startApiServer(options: ApiServerOptions): Promise<Server> {
       }
 
       if (req.method === "GET" && url.pathname === "/quota") {
-        sendJson(res, 200, buildQuotaResponse(db));
+        sendJson(res, 200, buildQuotaResponse(db, options.hiddenWindows));
         return;
       }
 

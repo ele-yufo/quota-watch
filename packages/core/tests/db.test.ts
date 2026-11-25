@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { QuotaDB, sortSnapshotsForDisplay, providerDisplayTier } from "../src/db.js";
+import { QuotaDB, sortSnapshotsForDisplay, providerDisplayTier, withoutHiddenWindows } from "../src/db.js";
 import type { LatestSnapshot, ProviderConfig, UsageSnapshot } from "../src/db.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -307,5 +307,43 @@ describe("sortSnapshotsForDisplay", () => {
         row("claude", "Claude Code", "session"),
       ]),
     ).toBe(0);
+  });
+});
+
+describe("withoutHiddenWindows", () => {
+  const snap = (providerType: string, windowName: string): LatestSnapshot => ({
+    providerId: `${providerType}-id`,
+    displayName: providerType,
+    providerType,
+    windowName,
+    windowKind: "session",
+    used: 1,
+    total: 100,
+    unit: "percent",
+    remainingPct: 99,
+    resetAt: null,
+    timestamp: "2026-11-26T00:00:00.000Z",
+  });
+
+  it("drops only the named windows of the named provider", () => {
+    const rows = [
+      snap("antigravity", "Claude+GPT (5h)"),
+      snap("antigravity", "Gemini (5h)"),
+      snap("claude", "Claude+GPT (5h)"), // same name, other provider — a rule is per slug
+      snap("antigravity", "Claude+GPT (weekly)"),
+    ];
+    const kept = withoutHiddenWindows(rows, { antigravity: ["Claude+GPT (5h)", "Claude+GPT (weekly)"] });
+    expect(kept.map((r) => `${r.providerType}:${r.windowName}`)).toEqual([
+      "antigravity:Gemini (5h)",
+      "claude:Claude+GPT (5h)",
+    ]);
+    // the input is not mutated — callers hand the same rows to other readers
+    expect(rows).toHaveLength(4);
+  });
+
+  it("is the identity when nothing is configured", () => {
+    const rows = [snap("antigravity", "Claude+GPT (5h)")];
+    expect(withoutHiddenWindows(rows, undefined)).toBe(rows);
+    expect(withoutHiddenWindows(rows, {})).toEqual(rows);
   });
 });

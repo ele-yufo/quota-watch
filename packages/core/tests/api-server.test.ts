@@ -41,7 +41,10 @@ const fakeAdapter = {
   ),
 };
 
-async function listen(token: string | null): Promise<void> {
+async function listen(
+  token: string | null,
+  hiddenWindows?: Record<string, string[]>,
+): Promise<void> {
   const tls = ensureTlsConfig(join(dir, 'certs'));
   caPem = readFileSync(tls.caPath, 'utf-8');
   server = await startApiServer({
@@ -50,6 +53,7 @@ async function listen(token: string | null): Promise<void> {
     host: '127.0.0.1',
     port: 0,
     token,
+    hiddenWindows,
     tls: { certPath: tls.certPath, keyPath: tls.keyPath, caPath: tls.caPath },
   });
   const addr = server.address();
@@ -161,6 +165,27 @@ describe('daemon API server', () => {
     await listen(null);
     const res = await api('/poll?provider=test-1', { method: 'POST' });
     expect((await res.json()).polled).toBe('test-1');
+  });
+
+  it('GET /quota leaves out a window the app config hides — and only that one', async () => {
+    await listen(null, { fake: ['weekly (7d)'] });
+    await api('/poll', { method: 'POST' });
+
+    const body = (await (await api('/quota')).json()) as Array<{
+      windows: Array<{ windowName: string }>;
+    }>;
+    expect(body).toHaveLength(1);
+    expect(body[0]!.windows.map((w) => w.windowName)).toEqual(['session (5h)']);
+  });
+
+  it('a hiddenWindows rule for another provider hides nothing', async () => {
+    await listen(null, { antigravity: ['weekly (7d)'] });
+    await api('/poll', { method: 'POST' });
+
+    const body = (await (await api('/quota')).json()) as Array<{
+      windows: Array<{ windowName: string }>;
+    }>;
+    expect(body[0]!.windows.map((w) => w.windowName)).toEqual(['session (5h)', 'weekly (7d)']);
   });
 
   it('unknown routes return 404', async () => {

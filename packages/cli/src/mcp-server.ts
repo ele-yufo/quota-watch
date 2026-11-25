@@ -16,6 +16,9 @@ import {
   QuotaDB,
   predictConsumption,
   getProviderAuthMeta,
+  loadAppConfig,
+  withoutHiddenWindows,
+  type HiddenWindows,
 } from '@quota-watch/core';
 
 const JSON_CONTENT = (data: unknown) => ({
@@ -85,7 +88,12 @@ function windowView(
   return { ...w, asOf: w.timestamp, prediction };
 }
 
-export function createMcpServer(db: QuotaDB): McpServer {
+/**
+ * `hiddenWindows` (app config) keeps a window out of both the overview and the
+ * ranking — a family the user no longer watches must not drag its channel's
+ * dispatch score down either.
+ */
+export function createMcpServer(db: QuotaDB, hiddenWindows?: HiddenWindows): McpServer {
   const server = new McpServer({
     name: 'quota-watch',
     version: '0.1.0',
@@ -102,7 +110,7 @@ export function createMcpServer(db: QuotaDB): McpServer {
     },
     async () => {
       const providers = db.listProviders().filter((p) => p.enabled);
-      const snapshots = db.getLatestSnapshots();
+      const snapshots = withoutHiddenWindows(db.getLatestSnapshots(), hiddenWindows);
       const out = providers.map((p) => ({
         providerId: p.id,
         displayName: p.displayName,
@@ -140,7 +148,7 @@ export function createMcpServer(db: QuotaDB): McpServer {
     async ({ min_remaining_pct, prefer }) => {
       const floor = min_remaining_pct ?? 10;
       const providers = db.listProviders().filter((p) => p.enabled);
-      const snapshots = db.getLatestSnapshots();
+      const snapshots = withoutHiddenWindows(db.getLatestSnapshots(), hiddenWindows);
 
       const ranked = providers.map((p) => {
         // Media-generation credits (LibTV) are not dispatch headroom: their
@@ -272,7 +280,7 @@ export function createMcpServer(db: QuotaDB): McpServer {
 export async function runMcpServer(): Promise<void> {
   const db = new QuotaDB(); // default ~/.quota-watch/data.db
 
-  const server = createMcpServer(db);
+  const server = createMcpServer(db, loadAppConfig().hiddenWindows);
   const transport = new StdioServerTransport();
   await server.connect(transport);
 }

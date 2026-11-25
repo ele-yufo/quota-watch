@@ -47,6 +47,37 @@ describe('loadAppConfig', () => {
     expect(cfg.poll.fastMs).toBe(DEFAULT_APP_CONFIG.poll.fastMs);
     expect(cfg.poll.baseMs).toBe(DEFAULT_APP_CONFIG.poll.baseMs);
   });
+
+  it('reads hiddenWindows as provider slug → exact window names', () => {
+    writeFileSync(
+      path,
+      JSON.stringify({ hiddenWindows: { antigravity: ['Claude+GPT (5h)', ' Claude+GPT (weekly) '] } }),
+    );
+    expect(loadAppConfig(path).hiddenWindows).toEqual({
+      antigravity: ['Claude+GPT (5h)', 'Claude+GPT (weekly)'],
+    });
+  });
+
+  it('leaves hiddenWindows absent when unset, empty or malformed', () => {
+    // absent keeps an untouched config equal to the defaults
+    expect(loadAppConfig(path).hiddenWindows).toBeUndefined();
+    for (const bad of [{}, 'Claude+GPT', { antigravity: 'Claude+GPT (5h)' }, { kimi: [1, '', null], codex: [] }]) {
+      writeFileSync(path, JSON.stringify({ hiddenWindows: bad }));
+      expect(loadAppConfig(path).hiddenWindows).toBeUndefined();
+    }
+  });
+
+  it('hiddenWindows survives the whole-file rewrite of a token save', () => {
+    // ensureApiToken rewrites config.json from the parsed config — a field the
+    // loader dropped would be silently erased here.
+    const lan = {
+      ...DEFAULT_APP_CONFIG,
+      api: { ...DEFAULT_APP_CONFIG.api, host: '0.0.0.0' },
+      hiddenWindows: { antigravity: ['Claude+GPT (5h)'] },
+    };
+    ensureApiToken(lan, path);
+    expect(loadAppConfig(path).hiddenWindows).toEqual({ antigravity: ['Claude+GPT (5h)'] });
+  });
 });
 
 describe('saveAppConfig / roundtrip', () => {

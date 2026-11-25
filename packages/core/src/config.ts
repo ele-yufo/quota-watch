@@ -30,9 +30,19 @@ export interface ApiConfig {
   token: string | null;
 }
 
+/**
+ * Quota windows to keep off every surface, by provider slug → exact window
+ * names, e.g. { antigravity: ["Claude+GPT (5h)", "Claude+GPT (weekly)"] }.
+ * Display only: the daemon keeps polling and storing a hidden window, so
+ * lifting the rule brings it back with its history intact.
+ */
+export type HiddenWindows = Record<string, string[]>;
+
 export interface AppConfig {
   poll: PollConfig;
   api: ApiConfig;
+  /** absent = nothing is hidden */
+  hiddenWindows?: HiddenWindows;
 }
 
 export const DEFAULT_APP_CONFIG: AppConfig = {
@@ -61,6 +71,21 @@ function numberOr(value: unknown, fallback: number): number {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : fallback;
 }
 
+/**
+ * Keep only slug → list-of-names entries. A malformed entry must never read
+ * as a rule: hiding nothing is the failure mode, never "hide by accident".
+ */
+function hiddenWindowsOr(value: unknown): HiddenWindows | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  const out: HiddenWindows = {};
+  for (const [slug, names] of Object.entries(value as Record<string, unknown>)) {
+    if (!Array.isArray(names)) continue;
+    const list = names.map((n) => (typeof n === "string" ? n.trim() : "")).filter(Boolean);
+    if (list.length > 0) out[slug] = list;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 export function loadAppConfig(path: string = defaultConfigPath()): AppConfig {
   let raw: Record<string, unknown> = {};
   if (existsSync(path)) {
@@ -72,6 +97,7 @@ export function loadAppConfig(path: string = defaultConfigPath()): AppConfig {
   }
   const poll = (raw.poll ?? {}) as Record<string, unknown>;
   const api = (raw.api ?? {}) as Record<string, unknown>;
+  const hiddenWindows = hiddenWindowsOr(raw.hiddenWindows);
   return {
     poll: {
       fastMs: numberOr(poll.fastMs, DEFAULT_APP_CONFIG.poll.fastMs),
@@ -83,6 +109,8 @@ export function loadAppConfig(path: string = defaultConfigPath()): AppConfig {
       port: numberOr(api.port, DEFAULT_APP_CONFIG.api.port),
       token: typeof api.token === "string" && api.token ? api.token : null,
     },
+    // Only present when set, so an untouched config still equals the defaults.
+    ...(hiddenWindows ? { hiddenWindows } : {}),
   };
 }
 

@@ -180,12 +180,13 @@ async function main(): Promise<void> {
       host: appConfig.api.host,
       port: appConfig.api.port,
       token: appConfig.api.token,
+      hiddenWindows: appConfig.hiddenWindows,
       tls: { certPath: tls.certPath, keyPath: tls.keyPath, caPath: tls.caPath },
       // Streamable HTTP MCP at /mcp (stateless — one transport per request),
       // so harnesses on OTHER machines can query quota over the frp tunnel.
       // Local harnesses should prefer `quota-watch mcp` (stdio).
       mcpHandler: async (req, res, body) => {
-        const server = createMcpServer(db);
+        const server = createMcpServer(db, appConfig.hiddenWindows);
         const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
         res.on('close', () => { void transport.close(); void server.close(); });
         await server.connect(transport);

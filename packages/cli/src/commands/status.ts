@@ -3,7 +3,12 @@ import chalk from 'chalk';
 import Table from 'cli-table3';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { QuotaDB, predictConsumption } from '@quota-watch/core';
+import {
+  QuotaDB,
+  predictConsumption,
+  loadAppConfig,
+  withoutHiddenWindows,
+} from '@quota-watch/core';
 import { renderQuotaBar, renderPace, renderResetTime, formatTokens } from '../render.js';
 
 
@@ -18,7 +23,8 @@ export function statusCommand(program: Command): void {
       const db = new QuotaDB(dbPath);
 
       try {
-        let rows = db.getLatestSnapshots();
+        // Same view as the dashboard: windows hidden in config.json stay out.
+        let rows = withoutHiddenWindows(db.getLatestSnapshots(), loadAppConfig().hiddenWindows);
         if (opts.provider) {
           // Users type slugs or the 8-char prefix shown by `config list` —
           // exact-UUID-only matching made this flag silently return nothing.

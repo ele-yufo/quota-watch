@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { QuotaDB } from '@quota-watch/core';
-import type { ProviderConfig, UsageSnapshot } from '@quota-watch/core';
+import type { HiddenWindows, ProviderConfig, UsageSnapshot } from '@quota-watch/core';
 import { createMcpServer } from '../src/mcp-server.js';
 
 // ── recommend_channel ───────────────────────────────────────────────────
@@ -88,6 +88,60 @@ describe('recommend_channel', () => {
     )!.text;
     return JSON.parse(text) as T;
   }
+
+  /** Swap in a server built with hide rules — they are read when the server is built. */
+  async function hide(rules: HiddenWindows): Promise<void> {
+    await client.close();
+    await server.close();
+    server = createMcpServer(db, rules);
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    client = new Client({ name: 'test', version: '1.0.0' });
+    await client.connect(clientTransport);
+  }
+
+  // ── Hidden windows are out of every answer ───────────────────────────
+  //
+  // A family the user stopped watching must not show up in the overview, and
+  // must not drag its channel's dispatch score down as a phantom constraint.
+
+  const GPT_FAMILY = { antigravity: ['Claude+GPT (5h)', 'Claude+GPT (weekly)'] };
+
+  it('a hidden family is left out of the overview', async () => {
+    addProvider('ag-main', 'antigravity', [
+      { name: 'Gemini (5h)', kind: 'session', used: 20 },
+      { name: 'Claude+GPT (5h)', kind: 'session', used: 90 },
+    ]);
+    await hide(GPT_FAMILY);
+
+    const overview = await call<Array<{ windows: Array<{ windowName: string }> }>>(
+      'get_quota_overview',
+    );
+    expect(overview[0]!.windows.map((w) => w.windowName)).toEqual(['Gemini (5h)']);
+  });
+
+  it('…and no longer drags its channel down the ranking', async () => {
+    addProvider('ag-main', 'antigravity', [
+      { name: 'Gemini (5h)', kind: 'session', used: 20 },
+      { name: 'Claude+GPT (5h)', kind: 'session', used: 90 },
+    ]);
+    await hide(GPT_FAMILY);
+
+    const { ranking } = await call<{ ranking: Ranked[] }>('recommend_channel');
+    // with the family visible the worst 5h bucket (10% left) would be the anchor
+    expect(ranking.find((r) => r.providerId === 'ag-main')!.score).toBe(80);
+  });
+
+  it('a rule for another provider hides nothing', async () => {
+    addProvider('ag-main', 'antigravity', [
+      { name: 'Gemini (5h)', kind: 'session', used: 20 },
+      { name: 'Claude+GPT (5h)', kind: 'session', used: 90 },
+    ]);
+    await hide({ kimi: ['Claude+GPT (5h)'] });
+
+    const { ranking } = await call<{ ranking: Ranked[] }>('recommend_channel');
+    expect(ranking.find((r) => r.providerId === 'ag-main')!.score).toBe(10);
+  });
 
   it('excludes media-generation credits instead of ranking their period window', async () => {
     // LibTV's month-kind grant sits at 100% — as a time window it would

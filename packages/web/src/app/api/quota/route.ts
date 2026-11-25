@@ -1,4 +1,4 @@
-import { QuotaDB, buildQuotaResponse } from '@quota-watch/core';
+import { QuotaDB, buildQuotaResponse, loadAppConfig } from '@quota-watch/core';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
 import { requireSession } from '@/lib/session';
@@ -27,7 +27,9 @@ export async function GET(req: Request) {
   try {
     // No intermediary may serve a stored copy: the page re-reads this every
     // 10s precisely because the numbers move.
-    return Response.json(buildQuotaResponse(db), {
+    // hiddenWindows is re-read per request so an edit to config.json applies
+    // without restarting anything.
+    return Response.json(buildQuotaResponse(db, loadAppConfig().hiddenWindows), {
       headers: { 'Cache-Control': 'no-store' },
     });
   } finally {

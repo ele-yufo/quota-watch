@@ -2,7 +2,7 @@ import type { Command } from 'commander';
 import chalk from 'chalk';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { QuotaDB } from '@quota-watch/core';
+import { QuotaDB, loadAppConfig, withoutHiddenWindows } from '@quota-watch/core';
 import { renderQuotaBar, renderPace, renderResetTime } from '../render.js';
 
 // ── Constants ──────────────────────────────────────────────────────────
@@ -206,7 +206,8 @@ export function dashboardCommand(program: Command): void {
         if (!running) return;
 
         try {
-          const rows = db.getLatestSnapshots();
+          // Same view as the dashboard: windows hidden in config.json stay out.
+          const rows = withoutHiddenWindows(db.getLatestSnapshots(), loadAppConfig().hiddenWindows);
           render(rows);
         } catch (err) {
           process.stdout.write(CLEAR_SCREEN + CURSOR_HOME);
