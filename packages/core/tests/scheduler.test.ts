@@ -455,6 +455,60 @@ describe('QuotaScheduler', () => {
     scheduler.stop();
   });
 
+  it('a rate_limited envelope is a wait, not a failure: its own hook, no snapshot, no error', async () => {
+    // Claude's usage endpoint throttles for up to an hour at a time. Recorded
+    // as "error" that read as a dead channel on the dashboard and to the MCP
+    // dispatcher, though the last reading stood the whole time.
+    const waiting: ProviderQuota = {
+      ...makeQuota(50),
+      status: 'rate_limited',
+      windows: [],
+      error: 'Anthropic is rate-limiting usage reads (HTTP 429)',
+      retryAt: new Date(Date.now() + 60_000).toISOString(),
+    };
+    const onQuotaFetched = vi.fn();
+    const onPollError = vi.fn();
+    const onRateLimited = vi.fn();
+    const db = makeMockDb([makeProviderConfig()]);
+    const scheduler = new QuotaScheduler({
+      registry: makeMockRegistry(makeMockAdapter([waiting])),
+      db,
+      onQuotaFetched,
+      onPollError,
+      onRateLimited,
+    });
+
+    await scheduler.pollNow('test-provider');
+
+    expect(onRateLimited).toHaveBeenCalledTimes(1);
+    expect(onRateLimited.mock.calls[0]![1]).toMatchObject({
+      status: 'rate_limited',
+      error: expect.stringContaining('rate-limiting'),
+      retryAt: waiting.retryAt,
+    });
+    // nothing is written and nothing is called a failure
+    expect(onPollError).not.toHaveBeenCalled();
+    expect(onQuotaFetched).not.toHaveBeenCalled();
+    expect(db.snapshots).toHaveLength(0);
+    scheduler.stop();
+  });
+
+  it('without onRateLimited the wait still surfaces, through onPollError', async () => {
+    const waiting: ProviderQuota = { ...makeQuota(50), status: 'rate_limited', windows: [], error: 'cooling down' };
+    const onPollError = vi.fn();
+    const scheduler = new QuotaScheduler({
+      registry: makeMockRegistry(makeMockAdapter([waiting])),
+      db: makeMockDb([makeProviderConfig()]),
+      onPollError,
+    });
+
+    await scheduler.pollNow('test-provider');
+
+    expect(onPollError).toHaveBeenCalledTimes(1);
+    expect((onPollError.mock.calls[0]![1] as Error).message).toContain('cooling down');
+    scheduler.stop();
+  });
+
   it('dedupes concurrent polls of one provider even without a minPollIntervalMs floor', async () => {
     // A scheduled tick and a forced pollNow can land in the same instant.
     // Providers that declare no floor (codex, kimi…) used to run BOTH calls

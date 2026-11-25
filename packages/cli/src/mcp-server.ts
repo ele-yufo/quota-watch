@@ -22,6 +22,13 @@ const JSON_CONTENT = (data: unknown) => ({
   content: [{ type: 'text' as const, text: JSON.stringify(data, null, 2) }],
 });
 
+/** How old a reading may be to still rank a throttled channel on it. */
+const THROTTLED_TRUST_MS = 2 * 60 * 60_000;
+
+function describeAge(ms: number): string {
+  return ms < 60 * 60_000 ? `${Math.max(1, Math.round(ms / 60_000))}m` : `${(ms / 3600_000).toFixed(1)}h`;
+}
+
 interface WindowView {
   windowName: string;
   windowKind: string;
@@ -167,9 +174,21 @@ export function createMcpServer(db: QuotaDB): McpServer {
         // channel's value timestamp can be hours old while polling is fine.
         const poll = db.getPollState(p.id);
         const pollAgeMs = poll ? Date.now() - new Date(poll.lastPollAt).getTime() : Infinity;
+        // A throttled upstream is a wait, not a failure (Claude's usage
+        // endpoint throttles for up to an hour at a time): rank on the last
+        // reading while it is still recent enough to dispatch on, and say
+        // so. Older than that it is excluded like any other stale channel.
+        const throttled = poll?.lastStatus === 'rate_limited';
+        const readingAgeMs = throttled
+          ? Date.now() - Math.max(...windows.map((w) => new Date(w.timestamp).getTime()))
+          : 0;
         if (!anchor) {
           reasons.push('no quota data yet (等待采集)');
-        } else if (pollAgeMs > 10 * 60_000) {
+        } else if (throttled && readingAgeMs > THROTTLED_TRUST_MS) {
+          reasons.push(
+            `upstream rate limit; last reading ${describeAge(readingAgeMs)} old — excluded`,
+          );
+        } else if (!throttled && pollAgeMs > 10 * 60_000) {
           reasons.push(
             poll
               ? `daemon hasn't polled since ${poll.lastPollAt} — data untrustworthy`
@@ -182,6 +201,12 @@ export function createMcpServer(db: QuotaDB): McpServer {
           reasons.push(
             `${anchor.windowName} ${anchor.remainingPct.toFixed(0)}% remaining`,
           );
+          if (throttled) {
+            reasons.push(
+              `upstream rate limit — reading is ${describeAge(readingAgeMs)} old` +
+                (poll?.lastError ? ` (${poll.lastError})` : ''),
+            );
+          }
           if (anchor.resetAt) {
             const msLeft = new Date(anchor.resetAt).getTime() - Date.now();
             if (msLeft > 0 && msLeft < 3600_000) {

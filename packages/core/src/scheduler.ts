@@ -13,6 +13,10 @@ export interface SchedulerConfig {
   /** Poll threw (auth expired, network down, bad credentials…). Without this
    *  hook failures vanish silently and the UI shows "等待采集" forever. */
   onPollError?: (providerId: string, error: unknown) => void;
+  /** The upstream is throttling this account (status 'rate_limited'). A wait,
+   *  not a failure — the last reading stands. Without this hook it is
+   *  reported through onPollError instead, so it is never silently dropped. */
+  onRateLimited?: (providerId: string, quota: ProviderQuota) => void;
   baseIntervalMs?: number;   // default 15_000
   activeIntervalMs?: number; // default 10_000 (usage moving)
   idleIntervalMs?: number;   // default 60_000 (3+ unchanged polls)
@@ -65,6 +69,7 @@ export class QuotaScheduler {
       db: config.db,
       onQuotaFetched: config.onQuotaFetched,
       onPollError: config.onPollError,
+      onRateLimited: config.onRateLimited,
       baseIntervalMs: config.baseIntervalMs ?? DEFAULT_BASE_MS,
       activeIntervalMs: config.activeIntervalMs ?? DEFAULT_ACTIVE_MS,
       idleIntervalMs: config.idleIntervalMs ?? DEFAULT_IDLE_MS,
@@ -232,6 +237,17 @@ export class QuotaScheduler {
 
     // Providers report failures as an envelope (status + error), not a throw —
     // surface those too, otherwise "token=test" reads as "等待采集" forever.
+    //
+    // Throttling is a wait rather than a failure: the adapter says when it
+    // will ask again and the last reading stands, so it gets its own poll
+    // state (recorded through onRateLimited) instead of "error" — which the
+    // dashboard showed as 采集失败 and the MCP dispatcher treated as a dead
+    // channel for as long as the upstream kept throttling.
+    if (quota.status === 'rate_limited') {
+      if (this.config.onRateLimited) this.config.onRateLimited(providerId, quota);
+      else this.config.onPollError?.(providerId, new Error(quota.error ?? 'rate limited'));
+      return;
+    }
     if (quota.status !== 'ok') {
       this.config.onPollError?.(providerId, new Error(quota.error ?? quota.status));
       return;

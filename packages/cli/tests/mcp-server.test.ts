@@ -43,8 +43,15 @@ describe('recommend_channel', () => {
     id: string,
     provider: string,
     windows: Array<{ name: string; kind: UsageSnapshot['windowKind']; used: number }>,
+    opts: {
+      pollStatus?: 'ok' | 'error' | 'rate_limited';
+      pollError?: string;
+      /** how old the stored reading is (default: just now) */
+      readingAgeMs?: number;
+    } = {},
   ): void {
     const now = new Date().toISOString();
+    const readAt = new Date(Date.now() - (opts.readingAgeMs ?? 0)).toISOString();
     const config: ProviderConfig = {
       id,
       provider,
@@ -58,7 +65,7 @@ describe('recommend_channel', () => {
     for (const w of windows) {
       db.insertSnapshot(
         {
-          timestamp: now,
+          timestamp: readAt,
           provider,
           account: id,
           windowName: w.name,
@@ -71,7 +78,7 @@ describe('recommend_channel', () => {
         id,
       );
     }
-    db.recordPoll(id, 'ok');
+    db.recordPoll(id, opts.pollStatus ?? 'ok', opts.pollError);
   }
 
   async function call<T>(name: 'recommend_channel' | 'get_quota_overview'): Promise<T> {
@@ -113,5 +120,58 @@ describe('recommend_channel', () => {
     expect(overview.find((p) => p.providerId === 'libtv-main')!.windows.map((w) => w.windowName)).toEqual([
       'member credits (1mo)',
     ]);
+  });
+
+  // ── Throttling is a wait, not a failure ──────────────────────────────
+  //
+  // Claude's usage endpoint throttles for up to an hour at a time. Reading
+  // that as "last poll failed" dropped a healthy channel from dispatch for
+  // most of every busy day.
+
+  it('a throttled channel is still ranked on a recent reading, and says so', async () => {
+    addProvider('claude-main', 'claude', [{ name: 'weekly (7d)', kind: 'week', used: 5 }], {
+      pollStatus: 'rate_limited',
+      pollError: 'Anthropic is rate-limiting usage reads (HTTP 429)',
+      readingAgeMs: 30 * 60_000,
+    });
+
+    const { recommendation, ranking } = await call<{
+      recommendation: string | null;
+      ranking: Ranked[];
+    }>('recommend_channel');
+
+    const claude = ranking.find((r) => r.providerId === 'claude-main')!;
+    expect(claude.score).toBe(95);
+    expect(claude.reasons).toEqual([
+      'weekly (7d) 95% remaining',
+      'upstream rate limit — reading is 30m old (Anthropic is rate-limiting usage reads (HTTP 429))',
+    ]);
+    expect(recommendation).toBe('claude-main');
+  });
+
+  it('…but is excluded once the reading is too old to dispatch on', async () => {
+    addProvider('claude-main', 'claude', [{ name: 'weekly (7d)', kind: 'week', used: 5 }], {
+      pollStatus: 'rate_limited',
+      readingAgeMs: 3 * 3600_000,
+    });
+
+    const { ranking } = await call<{ ranking: Ranked[] }>('recommend_channel');
+
+    const claude = ranking.find((r) => r.providerId === 'claude-main')!;
+    expect(claude.score).toBeNull();
+    expect(claude.reasons).toEqual(['upstream rate limit; last reading 3.0h old — excluded']);
+  });
+
+  it('a real failure still excludes the channel', async () => {
+    addProvider('kimi-main', 'kimi', [{ name: 'session (5h)', kind: 'session', used: 10 }], {
+      pollStatus: 'error',
+      pollError: 'HTTP 500',
+    });
+
+    const { ranking } = await call<{ ranking: Ranked[] }>('recommend_channel');
+
+    const kimi = ranking.find((r) => r.providerId === 'kimi-main')!;
+    expect(kimi.score).toBeNull();
+    expect(kimi.reasons).toEqual(['last poll failed: HTTP 500']);
   });
 });

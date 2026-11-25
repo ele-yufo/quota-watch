@@ -2,6 +2,13 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { claudeProvider, _resetCooldowns } from '../../src/providers/claude.js';
 import type { ProviderConfig } from '../../src/types.js';
 
+// The adapter reports WHY a keychain read came back empty; control that here.
+const keychainMock = vi.hoisted(() => ({ claudeKeychainReadError: vi.fn<() => string | null>(() => null) }));
+vi.mock('../../src/auth/credential-source.js', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  claudeKeychainReadError: keychainMock.claudeKeychainReadError,
+}));
+
 // ── Helpers ──────────────────────────────────────────────────────────────
 
 function makeConfig(overrides?: Partial<ProviderConfig>): ProviderConfig {
@@ -17,6 +24,16 @@ function makeConfig(overrides?: Partial<ProviderConfig>): ProviderConfig {
   };
 }
 
+const unauthorized = { ok: false, status: 401, statusText: 'Unauthorized' };
+const throttled = { ok: false, status: 429, statusText: 'Too Many Requests' };
+const withRetryAfter = (seconds: string, status = 429) => ({
+  ok: false,
+  status,
+  statusText: 'Too Many Requests',
+  headers: { get: (h: string) => (h === 'retry-after' ? seconds : null) },
+});
+const usageOk = () => ({ ok: true, status: 200, json: () => Promise.resolve(mockUsageResponse) });
+
 const mockUsageResponse = {
   five_hour: { utilization: 87, resets_at: '2026-06-30T15:00:00Z' },
   seven_day: { utilization: 45, resets_at: '2026-07-07T00:00:00Z' },
@@ -30,6 +47,7 @@ describe('claudeProvider', () => {
     _resetCooldowns();
     fetchSpy = vi.fn();
     vi.stubGlobal('fetch', fetchSpy);
+    keychainMock.claudeKeychainReadError.mockReturnValue(null);
   });
 
   afterEach(() => {
@@ -53,6 +71,15 @@ describe('claudeProvider', () => {
     expect(result.status).toBe('not_configured');
     expect(result.error).toBe('No OAuth token configured');
     expect(result.windows).toEqual([]);
+  });
+
+  it('says when the keychain could not be read, instead of "never logged in"', async () => {
+    // live 2026-11-23: one slow keychain read read as a missing login for 34 min
+    keychainMock.claudeKeychainReadError.mockReturnValue('security: User interaction is not allowed');
+    const result = await claudeProvider.fetchQuota(makeConfig({ credentials: {} }));
+    expect(result.status).toBe('not_configured');
+    expect(result.error).toContain('keychain read failed');
+    expect(result.error).toContain('User interaction is not allowed');
   });
 
   // ── Successful fetch ───────────────────────────────────────────────
@@ -166,6 +193,22 @@ describe('claudeProvider', () => {
     });
   });
 
+  it('asks the profile endpoint once per login, not on every poll', async () => {
+    // both endpoints draw on the same per-account read budget; a tier label
+    // barely moves, so paying a request for it every 5 min was pure cost
+    fetchSpy.mockImplementation(async (url: string) =>
+      url.endsWith('/profile')
+        ? { ok: true, status: 200, json: () => Promise.resolve({ organization: { organization_type: 'claude_max' } }) }
+        : usageOk(),
+    );
+    const first = await claudeProvider.fetchQuota(makeConfig());
+    const second = await claudeProvider.fetchQuota(makeConfig());
+    expect([first.plan, second.plan]).toEqual(['Max', 'Max']);
+    const urls = fetchSpy.mock.calls.map(([url]) => String(url));
+    expect(urls.filter((u) => u.endsWith('/usage'))).toHaveLength(2);
+    expect(urls.filter((u) => u.endsWith('/profile'))).toHaveLength(1);
+  });
+
   it('sends correct headers', async () => {
     fetchSpy.mockResolvedValue({
       ok: true,
@@ -186,27 +229,71 @@ describe('claudeProvider', () => {
     );
   });
 
-  // ── 429 rate limit & cooldown ──────────────────────────────────────
+  // ── Throttle waits (429 / 403) ──────────────────────────────────────
+  //
+  // Mirrors the official client's discipline for this endpoint: a throttle
+  // answer is a wait with a known end, never a failure and never something
+  // to poll through.
 
-  it('returns error status on 429 and enters cooldown', async () => {
-    fetchSpy.mockResolvedValue({
-      ok: false,
-      status: 429,
-      statusText: 'Too Many Requests',
-    });
+  it('a 429 is a wait, not a failure: rate_limited with a retry time, and no request until then', async () => {
+    fetchSpy.mockResolvedValue(throttled);
 
     const result = await claudeProvider.fetchQuota(makeConfig());
 
-    expect(result.status).toBe('error');
-    expect(result.error).toBe('Rate limited (429)');
+    expect(result.status).toBe('rate_limited');
+    expect(result.error).toBe('Anthropic is rate-limiting usage reads (HTTP 429)');
+    expect(result.windows).toEqual([]);
+    const waitMs = Date.parse(result.retryAt!) - Date.now();
+    expect(waitMs).toBeGreaterThan(100_000); // no Retry-After → base streak step
+    expect(waitMs).toBeLessThanOrEqual(180_000);
 
-    // Second call should hit cooldown without making a fetch
+    // every poll inside the wait is answered from memory
     fetchSpy.mockClear();
     const result2 = await claudeProvider.fetchQuota(makeConfig());
-
-    expect(result2.status).toBe('error');
-    expect(result2.error).toBe('Rate limited (429), cooling down');
+    expect(result2.status).toBe('rate_limited');
+    expect(result2.error).toBe(result.error);
+    expect(result2.retryAt).toBe(result.retryAt);
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('waits exactly the Retry-After the endpoint sends (measured live: 300s after a burst)', async () => {
+    fetchSpy.mockResolvedValueOnce(withRetryAfter('300'));
+    const result = await claudeProvider.fetchQuota(makeConfig({ id: 'claude-ra300' }));
+    expect(result.status).toBe('rate_limited');
+    const waitMs = Date.parse(result.retryAt!) - Date.now();
+    expect(waitMs).toBeGreaterThan(290_000);
+    expect(waitMs).toBeLessThanOrEqual(300_000);
+  });
+
+  it('a zero Retry-After says nothing: the streak backoff applies, not a 3-minute loop', async () => {
+    // "retry-after: 0" is what persistent throttling looks like in the wild
+    const { _cooldownRemainingMs } = await import('../../src/providers/claude.js');
+    const cfg = makeConfig({ id: 'claude-ra0', credentials: { token: 't' } });
+
+    fetchSpy.mockResolvedValueOnce(withRetryAfter('0'));
+    await claudeProvider.fetchQuota(cfg);
+    expect(_cooldownRemainingMs('claude-ra0')).toBeLessThanOrEqual(180_000);
+
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(Date.now() + 181_000); // past the first wait
+      fetchSpy.mockResolvedValueOnce(withRetryAfter('0'));
+      await claudeProvider.fetchQuota(cfg);
+      const second = _cooldownRemainingMs('claude-ra0'); // measured inside fake time
+      expect(second).toBeGreaterThan(300_000); // it grew
+      expect(second).toBeLessThanOrEqual(360_000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('treats 403 as this endpoint’s other throttle answer, not as a dead login', async () => {
+    // Claude Code's own reader remembers 403 exactly like 429
+    fetchSpy.mockResolvedValueOnce(withRetryAfter('600', 403));
+    const result = await claudeProvider.fetchQuota(makeConfig());
+    expect(result.status).toBe('rate_limited');
+    expect(result.error).toBe('Anthropic is rate-limiting usage reads (HTTP 403)');
+    expect(Date.parse(result.retryAt!) - Date.now()).toBeGreaterThan(500_000);
   });
 
   it('exponential streak caps at 15min and never extends the wait past Retry-After', async () => {
@@ -334,30 +421,60 @@ describe('claudeProvider', () => {
     expect(fetchSpy).toHaveBeenCalled();
   });
 
-  // ── Auth errors ────────────────────────────────────────────────────
+  // ── Rejected logins (401) ──────────────────────────────────────────
+  //
+  // A 401 is either a dead login (the refresh path fixes it) or the endpoint
+  // refusing a good one (only a wait helps). What happens to a FRESH login
+  // tells them apart.
 
-  it('returns auth_expired on 401', async () => {
-    fetchSpy.mockResolvedValue({
-      ok: false,
-      status: 401,
-      statusText: 'Unauthorized',
-    });
+  it('a 401 is auth_expired first — the refresh path gets its chance', async () => {
+    fetchSpy.mockResolvedValue(unauthorized);
 
     const result = await claudeProvider.fetchQuota(makeConfig());
     expect(result.status).toBe('auth_expired');
     expect(result.error).toBe('HTTP 401: Unauthorized');
   });
 
-  it('returns auth_expired on 403', async () => {
-    fetchSpy.mockResolvedValue({
-      ok: false,
-      status: 403,
-      statusText: 'Forbidden',
-    });
+  it('a 401 on a freshly refreshed login means the endpoint is refusing: wait an hour, ask nothing', async () => {
+    const cfg = makeConfig({ id: 'claude-fresh', credentials: { token: 'old-login' } });
+    fetchSpy.mockResolvedValue(unauthorized);
+    expect((await claudeProvider.fetchQuota(cfg)).status).toBe('auth_expired');
 
-    const result = await claudeProvider.fetchQuota(makeConfig());
-    expect(result.status).toBe('auth_expired');
-    expect(result.error).toBe('HTTP 403: Forbidden');
+    // token-manager refreshed the login in between — and it was refused again
+    cfg.credentials.token = 'fresh-login';
+    const result = await claudeProvider.fetchQuota(cfg);
+    expect(result.status).toBe('rate_limited');
+    expect(result.error).toContain('freshly refreshed');
+    expect(Date.parse(result.retryAt!) - Date.now()).toBeGreaterThan(3_500_000);
+
+    fetchSpy.mockClear();
+    expect((await claudeProvider.fetchQuota(cfg)).status).toBe('rate_limited');
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('a login refused three times with no refresh possible gets the same hour', async () => {
+    const cfg = makeConfig({ id: 'claude-stuck', credentials: { token: 'stuck-login' } });
+    fetchSpy.mockResolvedValue(unauthorized);
+
+    expect((await claudeProvider.fetchQuota(cfg)).status).toBe('auth_expired');
+    expect((await claudeProvider.fetchQuota(cfg)).status).toBe('auth_expired');
+    const third = await claudeProvider.fetchQuota(cfg);
+    expect(third.status).toBe('rate_limited');
+    expect(third.error).toContain('×3');
+    expect(third.error).toContain('claude` to log in');
+  });
+
+  it('a success in between forgets the earlier rejection', async () => {
+    const cfg = makeConfig({ id: 'claude-once', credentials: { token: 'login-a' } });
+    fetchSpy.mockResolvedValueOnce(unauthorized);
+    await claudeProvider.fetchQuota(cfg);
+    fetchSpy.mockResolvedValueOnce(usageOk());
+    expect((await claudeProvider.fetchQuota(cfg)).status).toBe('ok');
+
+    // a different login refused for the first time is still just a 401
+    cfg.credentials.token = 'login-b';
+    fetchSpy.mockResolvedValueOnce(unauthorized);
+    expect((await claudeProvider.fetchQuota(cfg)).status).toBe('auth_expired');
   });
 
   // ── Generic HTTP errors ────────────────────────────────────────────
@@ -469,6 +586,7 @@ describe('claudeProvider', () => {
     const max20 = await claudeProvider.fetchQuota(makeConfig());
     expect(max20.plan).toBe('Ultra');
 
+    _resetCooldowns(); // drop the cached label so the second profile is read
     fetchSpy
       .mockResolvedValueOnce({
         ok: true, status: 200,

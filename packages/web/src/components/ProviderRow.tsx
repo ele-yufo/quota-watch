@@ -111,11 +111,17 @@ export function ProviderRow({ card, onOpen }: ProviderRowProps) {
       <div className="min-w-0">
         <div className="font-mono text-[9px] tracking-[0.18em] uppercase text-ink-3 truncate">
           {card.providerType}
-          {card.poll && card.poll.lastStatus !== "ok" && (
+          {card.poll?.lastStatus === "rate_limited" ? (
+            // A wait, not a failure: the upstream is throttling this account
+            // and the last reading stands (possibly lagging).
+            <span className="text-ochre normal-case tracking-[0.06em]">
+              {" "}· 上游限流，等待重试（数据可能滞后）
+            </span>
+          ) : card.poll && card.poll.lastStatus !== "ok" ? (
             <span className="text-ochre normal-case tracking-[0.06em]">
               {" "}· 采集失败，数据可能滞后
             </span>
-          )}
+          ) : null}
         </div>
         <div className="flex items-baseline gap-1.5 min-w-0">
           <h3 className="font-serif italic text-[17px] leading-tight text-ink truncate min-w-0">

@@ -26,6 +26,30 @@ export function quotaError(
   };
 }
 
+/**
+ * Throttle envelope: no fresh windows, an explicit retry time. Deliberately
+ * NOT quotaError — a wait is not a failure, and the scheduler records it as
+ * its own poll state so no dashboard or dispatcher reads "cooling down" as
+ * "broken".
+ */
+export function quotaRateLimited(
+  provider: string,
+  config: ProviderConfig,
+  error: string,
+  retryAt: string | null,
+): ProviderQuota {
+  return {
+    provider,
+    account: config.id,
+    plan: 'unknown',
+    status: 'rate_limited',
+    windows: [],
+    fetchedAt: new Date().toISOString(),
+    error,
+    retryAt,
+  };
+}
+
 /** Success envelope. */
 export function quotaOk(
   provider: string,

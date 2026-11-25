@@ -1,6 +1,14 @@
 import type { ProviderAdapter } from './types.js';
-import type { ProviderQuota, ProviderConfig, QuotaWindow } from '../types.js';
-import { fetchJson, httpStatusToQuotaStatus, percentWindow, quotaError, quotaOk } from './base.js';
+import type { ProviderConfig, ProviderQuota, QuotaWindow } from '../types.js';
+import {
+  fetchJson,
+  httpStatusToQuotaStatus,
+  percentWindow,
+  quotaError,
+  quotaOk,
+  quotaRateLimited,
+} from './base.js';
+import { claudeKeychainReadError } from '../auth/credential-source.js';
 
 // ── API response types ─────────────────────────────────────────────────
 
@@ -37,56 +45,137 @@ interface ScopedLimit {
   } | null;
 }
 
-// ── 429 cooldown tracking ──────────────────────────────────────────────
+// ── Throttle waits ─────────────────────────────────────────────────────
+//
+// `/api/oauth/usage` is undocumented and meters reads per account — a budget
+// shared with every Claude Code session and anything else that polls it.
+// Measured 2026-11-25 on a quiet account: 8 reads in ~90s pass, the 9th gets
+// 429 with `Retry-After: 300`, and the first read after that wait is 200 — a
+// short burst limit that a 5-min poll never trips on its own. On busy days
+// Claude Code's own sessions exhaust it, and what matters is not arguing
+// with the refusal. Its owner's own client (Claude Code 2.1.331,
+// `fetchUtilization`) remembers a 429 or 403 for min(Retry-After, 1h) — 5 min
+// when none is sent — and an auth rejection for a full hour, and does not ask
+// again until then. Polling through those waits (every 5 min, as this adapter
+// used to) is what turned a throttled afternoon into a day of 401 → 429 → 401
+// on the dashboard. Same discipline here, surfaced as `rate_limited` so a
+// wait never reads as a failure.
 
-const cooldownMap = new Map<string, number>();
-const consecutive429 = new Map<string, number>();
-const BASE_COOLDOWN_MS = 180_000;
+interface Wait {
+  /** epoch ms */
+  until: number;
+  reason: string;
+}
+
+// Keyed by provider config id (not the raw token) so the wait survives token
+// rotation — otherwise a freshly-refreshed token bypasses a wait set on the
+// previous token, and stale token strings leak.
+const waits = new Map<string, Wait>();
+const consecutiveThrottle = new Map<string, number>();
+const BASE_THROTTLE_MS = 180_000;
 /** Cap for the exponential streak on its own (no Retry-After header). */
 const MAX_BACKOFF_MS = 15 * 60_000;
 /** Absolute cap — only Retry-After can push the wait out this far. */
-const MAX_COOLDOWN_MS = 60 * 60_000;
+const MAX_THROTTLE_MS = 60 * 60_000;
+/** How long the official client remembers an auth rejection for. */
+const AUTH_REJECTED_MS = 60 * 60_000;
 
-// Keyed by provider config id (not the raw token) so the cooldown survives
-// token rotation — otherwise a freshly-refreshed token bypasses the 429
-// cooldown that was set on the previous token, and stale token strings leak.
-function isInCooldown(providerId: string): boolean {
-  const until = cooldownMap.get(providerId);
-  if (until === undefined) return false;
-  if (Date.now() >= until) {
-    cooldownMap.delete(providerId);
-    return false;
+// ── Rejected logins ────────────────────────────────────────────────────
+//
+// A 401 on this endpoint has two very different causes. Either the login is
+// really dead — expired, or rotated by another reader and never written back
+// (Claude Code's own reader handles "401 during another read's token
+// refresh") — which the refresh path fixes at once. Or the endpoint is
+// refusing a perfectly good login, as it did for 10–25 min after every
+// throttle wait on 2026-11-25. They are told apart by what happens to a
+// FRESH login: one that was just refreshed and is still refused means the
+// endpoint, and the official client's answer to that is to remember the
+// rejection for an hour and not ask again. A login that keeps being refused
+// with no refresh possible gets the same hour, instead of a 401 every 5 min.
+
+interface Rejection {
+  fingerprint: string;
+  count: number;
+}
+
+const rejections = new Map<string, Rejection>();
+const REPEATED_REJECTION_LIMIT = 3;
+
+/** Two logins apart without keeping them: a non-crypto hash plus the length. */
+function loginFingerprint(token: string): string {
+  let hash = 5381;
+  for (let i = 0; i < token.length; i++) hash = ((hash << 5) + hash + token.charCodeAt(i)) | 0;
+  return `${(hash >>> 0).toString(16)}:${token.length}`;
+}
+
+function rejectedLogin(config: ProviderConfig, token: string, error: string): ProviderQuota {
+  const fingerprint = loginFingerprint(token);
+  const prior = rejections.get(config.id);
+  if (prior && prior.fingerprint !== fingerprint) {
+    rejections.delete(config.id);
+    return waitOut(
+      config,
+      'Anthropic refused a freshly refreshed login (HTTP 401) — waiting 1h before asking again; ' +
+        'if this persists, run `claude` to log in again',
+      AUTH_REJECTED_MS,
+    );
   }
-  return true;
+  const count = (prior?.count ?? 0) + 1;
+  if (count >= REPEATED_REJECTION_LIMIT) {
+    rejections.delete(config.id);
+    return waitOut(
+      config,
+      `Anthropic keeps rejecting this login (HTTP 401 ×${count}) and it cannot be refreshed — ` +
+        'waiting 1h; run `claude` to log in again',
+      AUTH_REJECTED_MS,
+    );
+  }
+  rejections.set(config.id, { fingerprint, count });
+  return quotaError('claude', config, 'auth_expired', error);
+}
+
+function currentWait(providerId: string): Wait | null {
+  const wait = waits.get(providerId);
+  if (wait === undefined) return null;
+  if (Date.now() >= wait.until) {
+    waits.delete(providerId);
+    return null;
+  }
+  return wait;
+}
+
+function waitOut(config: ProviderConfig, reason: string, ms: number): ProviderQuota {
+  const until = Date.now() + ms;
+  waits.set(config.id, { until, reason });
+  return quotaRateLimited('claude', config, reason, new Date(until).toISOString());
 }
 
 /**
- * Honor Retry-After when sent (Anthropic's usage endpoint has returned ~48min
- * windows) — it is the server's authoritative signal, so wait exactly what it
- * asks, floored at BASE_COOLDOWN_MS (a server that keeps answering
- * `Retry-After: 1` must not turn into a 1s poll loop; re-hitting a
- * still-limited endpoint re-extends the ban). The exponential streak applies
- * only when Retry-After is absent and stops at MAX_BACKOFF_MS: the previous
- * max(backoff, retryAfter) let a long streak push the cooldown PAST the
- * server's own number (observed live: streak at the old 1h cap while
- * Retry-After said ~28min, so Claude data stayed stale for hours even though
- * a retry was allowed well before the next attempt).
+ * How long to wait after a throttle answer. Retry-After is the server's
+ * authoritative signal, so wait exactly what it asks — floored at the base
+ * (a server that keeps answering `Retry-After: 1` must not turn into a 1s
+ * poll loop; re-hitting a still-limited endpoint re-extends the ban) and
+ * capped at MAX_THROTTLE_MS. A zero or near-zero Retry-After says nothing
+ * (seen live during persistent 429s) and falls through to the streak, which
+ * stops at MAX_BACKOFF_MS: the previous max(backoff, retryAfter) let a long
+ * streak push the wait PAST the server's own number (observed live: streak at
+ * the old 1h cap while Retry-After said ~28min, so Claude data stayed stale
+ * for hours even though a retry was allowed well before the next attempt).
  */
-function setCooldown(providerId: string, retryAfterMs?: number): void {
-  const n = (consecutive429.get(providerId) ?? 0) + 1;
-  consecutive429.set(providerId, n);
-  const backoff = Math.min(BASE_COOLDOWN_MS * 2 ** (n - 1), MAX_BACKOFF_MS);
-  const ms =
-    retryAfterMs !== undefined
-      ? Math.min(Math.max(retryAfterMs, BASE_COOLDOWN_MS), MAX_COOLDOWN_MS)
-      : backoff;
-  cooldownMap.set(providerId, Date.now() + ms);
+function throttleWaitMs(providerId: string, retryAfterMs: number | undefined): number {
+  if (retryAfterMs !== undefined && retryAfterMs > 60_000) {
+    return Math.min(Math.max(retryAfterMs, BASE_THROTTLE_MS), MAX_THROTTLE_MS);
+  }
+  const n = (consecutiveThrottle.get(providerId) ?? 0) + 1;
+  consecutiveThrottle.set(providerId, n);
+  return Math.min(BASE_THROTTLE_MS * 2 ** (n - 1), MAX_BACKOFF_MS);
 }
 
-/** Success resets the whole backoff; a non-429 outcome resets just the streak. */
+/** Success ends the wait and the whole streak; a non-throttle outcome ends just the streak. */
 function clearCooldown(providerId: string): void {
-  cooldownMap.delete(providerId);
-  consecutive429.delete(providerId);
+  waits.delete(providerId);
+  consecutiveThrottle.delete(providerId);
+  rejections.delete(providerId);
 }
 
 // ── Subscription tier (dynamic) ────────────────────────────────────────
@@ -96,6 +185,7 @@ interface ClaudeProfileResponse {
   organization?: { organization_type?: string; rate_limit_tier?: string };
 }
 
+const USAGE_URL = 'https://api.anthropic.com/api/oauth/usage';
 const PROFILE_URL = 'https://api.anthropic.com/api/oauth/profile';
 
 /**
@@ -130,13 +220,32 @@ function planFromProfile(p: ClaudeProfileResponse): string | null {
   return plan;
 }
 
-async function fetchPlan(headers: Record<string, string>): Promise<string | null> {
+// The profile endpoint draws on the same per-account read budget as usage,
+// and a tier label barely moves — asking for it on every poll doubled this
+// adapter's share of that budget for nothing. A label is kept half a day; a
+// miss (endpoint down, throttled) is retried after an hour.
+const PLAN_TTL_MS = 12 * 3600_000;
+const PLAN_RETRY_MS = 3600_000;
+const planLabels = new Map<string, { label: string | null; at: number }>();
+
+/** Tier label — best-effort: never blocks the quota windows. */
+async function fetchPlan(
+  providerId: string,
+  headers: Record<string, string>,
+): Promise<string | null> {
+  const cached = planLabels.get(providerId);
+  if (cached && Date.now() - cached.at < (cached.label ? PLAN_TTL_MS : PLAN_RETRY_MS)) {
+    return cached.label;
+  }
+  let label: string | null = null;
   try {
     const res = await fetchJson<ClaudeProfileResponse>(PROFILE_URL, { headers });
-    return res.ok ? planFromProfile(res.data) : null;
+    if (res.ok) label = planFromProfile(res.data);
   } catch {
-    return null; // tier label is best-effort — never blocks the quota windows
+    /* tier label is best-effort — never blocks the quota windows */
   }
+  planLabels.set(providerId, { label, at: Date.now() });
+  return label;
 }
 
 // ── Window mapping ─────────────────────────────────────────────────────
@@ -188,11 +297,22 @@ export const claudeProvider: ProviderAdapter = {
   async fetchQuota(config: ProviderConfig): Promise<ProviderQuota> {
     const token = config.credentials.token;
     if (!token) {
-      return quotaError('claude', config, 'not_configured', 'No OAuth token configured');
+      // A keychain that failed to read is not "never logged in" — say which,
+      // or a locked or slow keychain reads as a missing login for half an hour.
+      const readError = claudeKeychainReadError();
+      return quotaError(
+        'claude',
+        config,
+        'not_configured',
+        readError
+          ? `Claude Code login unreadable — keychain read failed: ${readError}`
+          : 'No OAuth token configured',
+      );
     }
 
-    if (isInCooldown(config.id)) {
-      return quotaError('claude', config, 'error', 'Rate limited (429), cooling down');
+    const held = currentWait(config.id);
+    if (held) {
+      return quotaRateLimited('claude', config, held.reason, new Date(held.until).toISOString());
     }
 
     const headers = {
@@ -200,36 +320,49 @@ export const claudeProvider: ProviderAdapter = {
       'anthropic-beta': 'oauth-2025-04-20',
     };
 
-    const res = await fetchJson<ClaudeUsageResponse>(
-      'https://api.anthropic.com/api/oauth/usage',
-      { headers },
-    );
+    const res = await fetchJson<ClaudeUsageResponse>(USAGE_URL, { headers });
 
     if (!res.ok) {
-      if (res.status === 429) {
-        setCooldown(config.id, res.retryAfterMs);
-        return quotaError('claude', config, 'error', 'Rate limited (429)');
+      // 403 is this endpoint's other throttle answer — the official client
+      // remembers it exactly like a 429 — not a dead credential.
+      if (res.status === 429 || res.status === 403) {
+        return waitOut(
+          config,
+          `Anthropic is rate-limiting usage reads (HTTP ${res.status})`,
+          throttleWaitMs(config.id, res.retryAfterMs),
+        );
+      }
+      consecutiveThrottle.delete(config.id); // a non-throttle answer breaks the streak
+      if (res.status === 401) {
+        // auth_expired hands off to the refresh path; see rejectedLogin for
+        // how a refused fresh login becomes an hour's wait.
+        return rejectedLogin(config, token, res.error);
       }
       if (res.status !== null) {
-        consecutive429.delete(config.id); // a non-429 answer breaks the streak
         return quotaError('claude', config, httpStatusToQuotaStatus(res.status), res.error);
       }
-      consecutive429.delete(config.id);
       return quotaError('claude', config, 'error', res.error);
     }
 
     clearCooldown(config.id);
-    return quotaOk('claude', config.id, (await fetchPlan(headers)) ?? 'Claude', mapWindows(res.data));
+    return quotaOk(
+      'claude',
+      config.id,
+      (await fetchPlan(config.id, headers)) ?? 'Claude',
+      mapWindows(res.data),
+    );
   },
 };
 
-/** Reset cooldown state — useful for tests. */
+/** Reset throttle and label state — useful for tests. */
 export function _resetCooldowns(): void {
-  cooldownMap.clear();
-  consecutive429.clear();
+  waits.clear();
+  consecutiveThrottle.clear();
+  rejections.clear();
+  planLabels.clear();
 }
 
-/** Remaining cooldown ms (0 when not cooling down) — useful for tests. */
+/** Remaining wait in ms (0 when none) — useful for tests. */
 export function _cooldownRemainingMs(providerId: string): number {
-  return Math.max(0, (cooldownMap.get(providerId) ?? 0) - Date.now());
+  return Math.max(0, (waits.get(providerId)?.until ?? 0) - Date.now());
 }

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { resolveCredentials } from '../src/auth/token-manager.js';
@@ -60,5 +60,22 @@ describe('resolveCredentials — ~/.shell_env override', () => {
     writeFileSync(join(home, '.shell_env'), 'export KIMI_API_KEY=should-not-win\n');
     const resolved = resolveCredentials(makeConfig('aihubmix', 'fd-manage-key'));
     expect(resolved.credentials.apiKey).toBe('fd-manage-key');
+  });
+
+  it("carries the login's recorded expiry along for adapters, without persisting it", () => {
+    // grok's store records when its access token expires; adapters use the
+    // field to tell an expired login from an endpoint refusing a valid one
+    const expiredIso = new Date(Date.now() + 3600_000).toISOString();
+    mkdirSync(join(home, '.cli-proxy-api'), { recursive: true });
+    writeFileSync(
+      join(home, '.cli-proxy-api', 'xai-a@b.c.json'),
+      JSON.stringify({ access_token: 'xai-at', refresh_token: 'xai-rt', expired: expiredIso, email: 'a@b.c' }),
+    );
+    const config = makeConfig('grok', '');
+    const resolved = resolveCredentials(config);
+    expect(resolved.credentials.token).toBe('xai-at');
+    expect(resolved.credentials.tokenExpiresAt).toBe(String(Date.parse(expiredIso)));
+    // the stored config is untouched — the expiry lives for one fetch
+    expect(config.credentials).toEqual({ apiKey: '' });
   });
 });

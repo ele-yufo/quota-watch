@@ -18,12 +18,16 @@ export function resolveCredentials(
   opts: { siblingApiKeys?: string[] } = {},
 ): ProviderConfig {
   const cli = resolveCliTokens(config.provider);
+  // tokenExpiresAt rides along for adapters that need to tell an expired login
+  // from an endpoint refusing a valid one (claude.ts). Never persisted: this
+  // object exists for one fetch.
   let credentials: ProviderConfig["credentials"] = cli
     ? {
         ...config.credentials,
         ...cli.extra,
         token: cli.accessToken,
         refreshToken: cli.refreshToken ?? config.credentials.refreshToken,
+        ...(typeof cli.expiresAt === "number" ? { tokenExpiresAt: String(cli.expiresAt) } : {}),
       }
     : config.credentials;
 
@@ -95,10 +99,15 @@ export async function fetchWithRefresh(
           refreshFailedAt.delete(config.id);
           // Use the fresh access token directly — the credential file write
           // may have failed (concurrent CLI write, EACCES), but the in-memory
-          // token is still valid for this retry.
+          // token is still valid for this retry. Its expiry travels with it,
+          // or the adapter would judge the new token by the old one's.
           const resolved2: ProviderConfig = {
             ...resolved,
-            credentials: { ...resolved.credentials, token: refreshed.accessToken },
+            credentials: {
+              ...resolved.credentials,
+              token: refreshed.accessToken,
+              tokenExpiresAt: String(refreshed.expiresAt),
+            },
           };
           quota = await fetcher.fetchQuota(resolved2);
         } else {

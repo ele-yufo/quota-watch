@@ -14,11 +14,15 @@
  *
  * Endpoints reverse-engineered from Claude Code 2.1.196 and Codex 0.137.0.
  */
-import { homedir, platform } from "node:os";
+import { homedir, platform, userInfo } from "node:os";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
-import { antigravityTokensPath, grokTokensPath } from "./credential-source.js";
+import {
+  antigravityTokensPath,
+  claudeKeychainServiceNames,
+  grokTokensPath,
+} from "./credential-source.js";
 
 /** Refresh HTTP timeout — a hung token endpoint must not wedge the poll loop. */
 const REFRESH_TIMEOUT_MS = 15_000;
@@ -222,27 +226,64 @@ const KEYCHAIN_SERVICE = "Claude Code-credentials";
 
 function keychainRead(): { raw: string; account: string } | null {
   if (platform() !== "darwin") return null;
-  try {
-    const raw = execFileSync(
-      "security",
-      ["find-generic-password", "-s", KEYCHAIN_SERVICE, "-w"],
-      { encoding: "utf-8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] },
-    ).trim();
+  const security = (args: string[]) =>
+    execFileSync("security", ["find-generic-password", ...args], {
+      encoding: "utf-8",
+      timeout: 5000,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  const accountOf = (attrs: string): string =>
+    attrs.match(/^\s*"acct"<blob>="(.*)"\s*$/m)?.[1] ?? "";
+  // Only an entry that holds a refresh token can be refreshed.
+  const secretWithRefreshToken = (args: string[]): string | null => {
+    try {
+      const raw = security([...args, "-w"]).trim();
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      const oauth = (parsed.claudeAiOauth ?? parsed) as { refreshToken?: unknown };
+      return typeof oauth.refreshToken === "string" && oauth.refreshToken ? raw : null;
+    } catch {
+      return null; // entry missing or unreadable
+    }
+  };
+
+  // Same order as the credential reader (credential-source.ts): the entry
+  // Claude Code writes (account = local username) first, then the account-less
+  // legacy name, then hash-suffixed variants. This used to ask by service
+  // name alone — which also matches a decoy entry holding only MCP plugin
+  // state — so on such machines no refresh token was ever found and
+  // proactive refresh silently never ran (live 2026-11: Claude red with HTTP
+  // 401 until Claude Code itself happened to refresh).
+  const username = userInfo().username;
+  const probes: Array<{ args: string[]; account: string }> = [
+    { args: ["-a", username, "-s", KEYCHAIN_SERVICE], account: username },
+    { args: ["-s", KEYCHAIN_SERVICE], account: "" },
+  ];
+  for (const { args, account } of probes) {
+    const raw = secretWithRefreshToken(args);
+    if (raw === null) continue;
+    let resolvedAccount = account;
+    if (!resolvedAccount) {
+      try {
+        resolvedAccount = accountOf(security(args));
+      } catch {
+        resolvedAccount = "";
+      }
+    }
+    return { raw, account: resolvedAccount };
+  }
+  // dump-keychain is slow — only worth it when both entries above failed
+  for (const service of claudeKeychainServiceNames().slice(1)) {
+    const raw = secretWithRefreshToken(["-s", service]);
+    if (raw === null) continue;
     let account = "";
     try {
-      const attrs = execFileSync(
-        "security",
-        ["find-generic-password", "-s", KEYCHAIN_SERVICE],
-        { encoding: "utf-8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] },
-      );
-      account = attrs.match(/^\s*"acct"<blob>="(.*)"\s*$/m)?.[1] ?? "";
+      account = accountOf(security(["-s", service]));
     } catch {
       account = "";
     }
     return { raw, account };
-  } catch {
-    return null;
   }
+  return null;
 }
 
 function keychainWrite(account: string, json: string): boolean {

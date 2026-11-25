@@ -30,10 +30,16 @@ export interface ProviderQuota {
   provider: string;
   account: string;
   plan: string;
-  status: 'ok' | 'error' | 'not_configured' | 'auth_expired';
+  /**
+   * rate_limited = the upstream is throttling this account right now. Not a
+   * failure: the last reading stands and `retryAt` says when we ask again.
+   */
+  status: 'ok' | 'error' | 'not_configured' | 'auth_expired' | 'rate_limited';
   windows: QuotaWindow[];
   fetchedAt: string;
   error?: string;
+  /** ISO timestamp of the next attempt — set with status 'rate_limited' when known */
+  retryAt?: string | null;
 }
 
 /** Historical usage data point */

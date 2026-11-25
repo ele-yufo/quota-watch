@@ -37,6 +37,7 @@ import {
   copilotProvider,
 } from '@quota-watch/core';
 import type { Server } from 'node:http';
+import type { ProviderQuota } from '@quota-watch/core';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { createMcpServer } from './mcp-server.js';
 import { configureNetwork } from './network.js';
@@ -143,6 +144,23 @@ async function main(): Promise<void> {
         if (now - (lastLogged.get(providerId) ?? 0) < 300_000) return;
         lastLogged.set(providerId, now);
         log('ERROR', `[${providerId}] poll failed: ${msg}`);
+      };
+    })(),
+    // A throttled upstream is a wait, not a failure: its own poll state, so
+    // the dashboard says "waiting" and the MCP dispatcher can still trust a
+    // recent reading. INFO for the same reason.
+    onRateLimited: (() => {
+      const lastLogged = new Map<string, number>();
+      return (providerId: string, quota: ProviderQuota) => {
+        db.recordPoll(providerId, 'rate_limited', quota.error ?? 'rate limited');
+        const now = Date.now();
+        if (now - (lastLogged.get(providerId) ?? 0) < 300_000) return;
+        lastLogged.set(providerId, now);
+        log(
+          'INFO',
+          `[${providerId}] waiting: ${quota.error ?? 'rate limited'}` +
+            (quota.retryAt ? ` (next attempt ${quota.retryAt})` : ''),
+        );
       };
     })(),
   });

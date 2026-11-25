@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  describeKeychainError,
   libtvCredentialsPath,
   parseKeychainServiceNames,
   probeKeychainServices,
@@ -81,6 +82,29 @@ describe('probeKeychainServices', () => {
     });
     expect(tokens?.accessToken).toBe('x'.repeat(40));
     expect(calls).toBe(1);
+  });
+});
+
+// ── describeKeychainError ───────────────────────────────────────────────
+
+describe('describeKeychainError', () => {
+  it('keeps the line that says why, not the command line', () => {
+    const err = Object.assign(
+      new Error('Command failed: security find-generic-password -s "Claude Code-credentials" -w'),
+      { stderr: 'security: User interaction is not allowed.\n' },
+    );
+    expect(describeKeychainError(err)).toBe('security: User interaction is not allowed.');
+  });
+
+  it('falls back to the message when stderr is empty', () => {
+    expect(describeKeychainError(new Error('spawnSync security ETIMEDOUT'))).toBe(
+      'spawnSync security ETIMEDOUT',
+    );
+    expect(describeKeychainError('killed')).toBe('killed');
+  });
+
+  it('caps what reaches the dashboard', () => {
+    expect(describeKeychainError(new Error('x'.repeat(500))).length).toBeLessThanOrEqual(200);
   });
 });
 

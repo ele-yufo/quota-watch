@@ -450,7 +450,14 @@ export class QuotaDB {
    * report one; that CLEARS a stale label rather than keeping it). Errors
    * leave the previous plan untouched.
    */
-  recordPoll(providerId: string, status: 'ok' | 'error', error?: string, plan?: string | null): void {
+  /** 'rate_limited' is a wait, not a failure: the upstream is throttling the
+   *  account, the last reading stands, `error` says when we ask again. */
+  recordPoll(
+    providerId: string,
+    status: 'ok' | 'error' | 'rate_limited',
+    error?: string,
+    plan?: string | null,
+  ): void {
     if (status === 'ok') {
       this.db
         .prepare(

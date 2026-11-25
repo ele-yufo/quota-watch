@@ -120,6 +120,16 @@ describe("QuotaDB", () => {
     expect(db.getPollState("openai-main")).toBeNull();
   });
 
+  it("records a rate_limited wait with its reason and keeps the last plan", () => {
+    db.upsertProvider(makeProvider());
+    db.recordPoll("openai-main", "ok", undefined, "Team");
+    db.recordPoll("openai-main", "rate_limited", "Anthropic is rate-limiting usage reads (HTTP 429)");
+    const state = db.getPollState("openai-main")!;
+    expect(state.lastStatus).toBe("rate_limited");
+    expect(state.lastError).toContain("rate-limiting");
+    expect(state.plan).toBe("Team");
+  });
+
   // ── Snapshot insert & query ──────────────────────────────────────
 
   it("clamps remaining_pct to 0 for over-limit PAYG balances", () => {

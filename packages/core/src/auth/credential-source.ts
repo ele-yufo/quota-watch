@@ -99,11 +99,37 @@ function parseClaudeOAuthJson(raw: string): ResolvedTokens | null {
  */
 let keychainCache: { tokens: ResolvedTokens | null; readAt: number } | null = null;
 // Success re-reads every 60s so token rotation is picked up quickly; failures
-// back off 30min — a blocked `security` call stalls the daemon's event loop
-// for up to its 5s timeout, and providers poll every 10-60s, so a short
-// failure cache would freeze the API roughly once a minute.
+// back off 5min — a blocked `security` call stalls the daemon's event loop
+// for up to its 5s timeout, so an uncached retry on every 10-60s poll would
+// keep freezing it. It used to be 30min, which turned one slow read into half
+// an hour of "No OAuth token configured" on a machine that was logged in the
+// whole time (observed live 2026-11-23, 19:49 → 20:23).
 const KEYCHAIN_OK_MS = 60_000;
-const KEYCHAIN_FAIL_MS = 30 * 60_000;
+const KEYCHAIN_FAIL_MS = 5 * 60_000;
+
+let lastKeychainError: string | null = null;
+
+/**
+ * Why the most recent keychain read came back empty, trimmed for display —
+ * null when it succeeded. Surfaced in Claude's not_configured error so a
+ * locked or slow keychain is never reported as a missing login.
+ */
+export function claudeKeychainReadError(): string | null {
+  return lastKeychainError;
+}
+
+/** `security` failures open with the whole command line; keep the line that says why. */
+export function describeKeychainError(err: unknown): string {
+  const text =
+    err instanceof Error
+      ? String((err as { stderr?: unknown }).stderr || err.message)
+      : String(err);
+  const why = text
+    .split("\n")
+    .map((line) => line.trim())
+    .find((line) => line && !line.startsWith("Command failed:"));
+  return (why ?? text).slice(0, 200);
+}
 
 const KEYCHAIN_SERVICE_PREFIX = "Claude Code-credentials";
 
@@ -138,7 +164,7 @@ export function probeKeychainServices(
   return null;
 }
 
-function claudeKeychainServiceNames(): string[] {
+export function claudeKeychainServiceNames(): string[] {
   try {
     const dump = execFileSync("security", ["dump-keychain"], {
       encoding: "utf-8",
@@ -160,12 +186,20 @@ function readClaudeKeychainCredentials(): ResolvedTokens | null {
     const ttl = keychainCache.tokens ? KEYCHAIN_OK_MS : KEYCHAIN_FAIL_MS;
     if (Date.now() - keychainCache.readAt < ttl) return keychainCache.tokens;
   }
-  const readSecret = (service: string, extra: string[] = []) =>
-    execFileSync("security", ["find-generic-password", ...extra, "-s", service, "-w"], {
-      encoding: "utf-8",
-      stdio: ["ignore", "pipe", "ignore"],
-      timeout: 5000,
-    });
+  // stderr is piped only so a failure can say why (it is never logged raw);
+  // stdout is the secret and goes nowhere but the parser.
+  const readSecret = (service: string, extra: string[] = []) => {
+    try {
+      return execFileSync("security", ["find-generic-password", ...extra, "-s", service, "-w"], {
+        encoding: "utf-8",
+        stdio: ["ignore", "pipe", "pipe"],
+        timeout: 5000,
+      });
+    } catch (err) {
+      lastKeychainError = describeKeychainError(err);
+      throw err;
+    }
+  };
   // Claude Code (2.1.325 binary) writes its OAuth entry with account = the
   // local username, but several items can share the service name: a decoy
   // without claudeAiOauth (observed live: account "unknown" holding only
@@ -192,6 +226,7 @@ function readClaudeKeychainCredentials(): ResolvedTokens | null {
     );
   }
   keychainCache = { tokens, readAt: Date.now() };
+  if (tokens) lastKeychainError = null;
   return tokens;
 }
 
