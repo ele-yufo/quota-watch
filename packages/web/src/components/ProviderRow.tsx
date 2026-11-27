@@ -117,6 +117,12 @@ export function ProviderRow({ card, onOpen }: ProviderRowProps) {
             <span className="text-ochre normal-case tracking-[0.06em]">
               {" "}· 上游限流，等待重试（数据可能滞后）
             </span>
+          ) : card.poll?.network ? (
+            // The channel is fine; the path to it broke (proxy node switch,
+            // Wi-Fi drop). A different thing to act on than a broken collector.
+            <span className="text-ochre normal-case tracking-[0.06em]">
+              {" "}· 网络不通，数据可能滞后
+            </span>
           ) : card.poll && card.poll.lastStatus !== "ok" ? (
             <span className="text-ochre normal-case tracking-[0.06em]">
               {" "}· 采集失败，数据可能滞后

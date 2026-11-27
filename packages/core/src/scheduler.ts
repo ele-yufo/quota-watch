@@ -3,6 +3,7 @@ import type { ProviderRegistry } from './providers/index.js';
 import type { ProviderAdapter } from './providers/types.js';
 import type { QuotaDB } from './db.js';
 import { fetchWithRefresh } from './auth/token-manager.js';
+import { isNetworkFailure } from './providers/base.js';
 
 // ── Scheduler config ───────────────────────────────────────────────────
 
@@ -31,6 +32,14 @@ const DEFAULT_IDLE_MS = 60_000;
 const RECONCILE_MS = 30_000;
 /** How long a window must be absent from successful polls before its rows go. */
 const MISSING_WINDOW_TTL_MS = 24 * 3_600_000;
+/**
+ * How soon a poll that died on the network path is tried again. fetchJson's
+ * own retries span ~1s; a proxy node switch is often longer than that, and
+ * the next regular tick is up to a minute away (five for Claude) — for that
+ * whole time the dashboard showed a channel as failed over a blip that
+ * lasted seconds.
+ */
+const RECOVERY_POLL_DELAY_MS = 10_000;
 
 // ── Per-provider tracking state ────────────────────────────────────────
 
@@ -60,6 +69,8 @@ export class QuotaScheduler {
   private readonly inFlightPolls = new Set<string>();
   /** Windows missing from the last successful poll, per provider — prune hysteresis. */
   private readonly missingWindows = new Map<string, Map<string, number>>();
+  /** Pending one-shot retry per provider, set by a network-path poll failure. */
+  private readonly recoveryTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private running = false;
   private reconcileTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -104,11 +115,12 @@ export class QuotaScheduler {
       clearInterval(this.reconcileTimer);
       this.reconcileTimer = null;
     }
-    for (const [, state] of this.states) {
+    for (const [id, state] of this.states) {
       if (state.timer !== null) {
         clearInterval(state.timer);
         state.timer = null;
       }
+      this.clearRecoveryPoll(id);
     }
     this.states.clear();
   }
@@ -122,6 +134,7 @@ export class QuotaScheduler {
     for (const [id, state] of this.states) {
       if (!wanted.has(id)) {
         if (state.timer !== null) clearInterval(state.timer);
+        this.clearRecoveryPoll(id);
         this.states.delete(id);
       }
     }
@@ -176,7 +189,10 @@ export class QuotaScheduler {
     }, interval);
   }
 
-  private async pollProvider(providerId: string): Promise<void> {
+  private async pollProvider(
+    providerId: string,
+    opts: { recovery?: boolean } = {},
+  ): Promise<void> {
     const providerConfig = this.config.db.getProvider(providerId);
     if (!providerConfig || !providerConfig.enabled) return;
 
@@ -191,15 +207,26 @@ export class QuotaScheduler {
     // (dashboard auto-refresh every 60s, manual button) would otherwise slam
     // rate-limited upstreams like Claude's 5-minute usage endpoint. Skip
     // quietly: the scheduled tick owns the cadence.
+    // The one exception is the recovery poll: its predecessor never got an
+    // answer, and waiting out a 5-minute floor to learn the network is back
+    // is exactly the red-for-minutes this retry exists to remove. It is
+    // single-shot, so it adds at most one request per outage.
     const minPollMs = adapter.minPollIntervalMs ?? 0;
     const lastStarted = this.lastPollStartedAt.get(providerId);
-    if (minPollMs > 0 && lastStarted !== undefined && Date.now() - lastStarted < minPollMs) {
+    if (
+      !opts.recovery &&
+      minPollMs > 0 &&
+      lastStarted !== undefined &&
+      Date.now() - lastStarted < minPollMs
+    ) {
       return;
     }
-    this.lastPollStartedAt.set(providerId, Date.now());
+    // A recovery poll must not restart the floor's clock: forced polls are
+    // still spaced from the last REGULAR poll, not from this retry.
+    if (!opts.recovery) this.lastPollStartedAt.set(providerId, Date.now());
     this.inFlightPolls.add(providerId);
     try {
-      await this.runPoll(providerId, providerConfig, adapter);
+      await this.runPoll(providerId, providerConfig, adapter, opts.recovery === true);
     } finally {
       this.inFlightPolls.delete(providerId);
     }
@@ -209,6 +236,7 @@ export class QuotaScheduler {
     providerId: string,
     providerConfig: NonNullable<ReturnType<QuotaDB['getProvider']>>,
     adapter: ProviderAdapter,
+    isRecovery: boolean,
   ): Promise<void> {
 
     // Sibling instances of the same provider type with their own hand-set keys
@@ -232,6 +260,7 @@ export class QuotaScheduler {
       // On fetch error, don't update tracking state — but DO surface it,
       // otherwise a broken credential reads as "等待采集" indefinitely.
       this.config.onPollError?.(providerId, err);
+      this.scheduleRecoveryPoll(providerId, err, isRecovery);
       return;
     }
 
@@ -250,6 +279,11 @@ export class QuotaScheduler {
     }
     if (quota.status !== 'ok') {
       this.config.onPollError?.(providerId, new Error(quota.error ?? quota.status));
+      // Only a plain error can be the network: auth_expired and
+      // not_configured are answers about the credentials.
+      if (quota.status === 'error') {
+        this.scheduleRecoveryPoll(providerId, quota.error ?? quota.status, isRecovery);
+      }
       return;
     }
 
@@ -329,17 +363,45 @@ export class QuotaScheduler {
         const state = this.states.get(providerId);
         if (state?.timer) clearInterval(state.timer);
         this.states.delete(providerId);
+        this.clearRecoveryPoll(providerId);
         return;
       }
       this.config.onPollError?.(providerId, err);
       return;
     }
 
+    // A success answers the question a pending retry was going to ask.
+    this.clearRecoveryPoll(providerId);
+
     // Notify callback
     this.config.onQuotaFetched?.(providerId, quota);
 
     // Update adaptive interval
     this.updateInterval(providerId, quota);
+  }
+
+  /**
+   * A poll that died on the network path gets ONE early retry (see
+   * RECOVERY_POLL_DELAY_MS). The retry never schedules another: if it fails
+   * too the network is really down, and the regular cadence takes over rather
+   * than doubling the request rate for the length of an outage.
+   */
+  private scheduleRecoveryPoll(providerId: string, err: unknown, isRecovery: boolean): void {
+    if (isRecovery || !this.running || this.recoveryTimers.has(providerId)) return;
+    if (!isNetworkFailure(err)) return;
+    this.recoveryTimers.set(
+      providerId,
+      setTimeout(() => {
+        this.recoveryTimers.delete(providerId);
+        if (this.running) void this.pollProvider(providerId, { recovery: true });
+      }, RECOVERY_POLL_DELAY_MS),
+    );
+  }
+
+  private clearRecoveryPoll(providerId: string): void {
+    const timer = this.recoveryTimers.get(providerId);
+    if (timer !== undefined) clearTimeout(timer);
+    this.recoveryTimers.delete(providerId);
   }
 
   private updateInterval(providerId: string, quota: ProviderQuota): void {

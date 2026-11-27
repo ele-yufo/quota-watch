@@ -119,6 +119,38 @@ function isAuthFailure(err: unknown): boolean {
   return /not logged|login|unauthorized|expired|token/.test(text);
 }
 
+/**
+ * The CLI is a Go binary: a request that dies on the network path prints Go's
+ * wording on stderr, not an errno code. Map it to the code the rest of
+ * quota-watch classifies by, so the scheduler retries it and the dashboard
+ * says the network is down rather than that this channel's collection broke.
+ * Wordings read off the binary against a local stand-in proxy (2026-11-27).
+ */
+const GO_NETWORK_ERRORS: Array<[RegExp, string]> = [
+  [/connection reset by peer/i, 'ECONNRESET'],
+  [/connection refused/i, 'ECONNREFUSED'],
+  [/Client\.Timeout exceeded|context deadline exceeded|i\/o timeout/i, 'ETIMEDOUT'],
+  [/no such host|server misbehaving/i, 'ENOTFOUND'],
+  [/\bEOF\b/i, 'ECONNRESET'],
+];
+
+/**
+ * The CLI's own reason for a network-path failure, tagged with that code:
+ * `… read: connection reset by peer (ECONNRESET)`. Null when stderr names
+ * anything else — only the network wordings are echoed, other stderr can
+ * carry account details.
+ */
+function networkFailureMessage(stderr: string): string | null {
+  const firstLine = stderr.split('\n').map((s) => s.trim()).find(Boolean) ?? '';
+  for (const [pattern, code] of GO_NETWORK_ERRORS) {
+    if (!pattern.test(firstLine)) continue;
+    // Go quotes the request before the reason: `Get "https://…": <reason>`
+    const reason = firstLine.includes('": ') ? firstLine.slice(firstLine.lastIndexOf('": ') + 3) : '';
+    return `dreamina user_credit failed: network path broke${reason ? ` — ${reason.slice(0, 120)}` : ''} (${code})`;
+  }
+  return null;
+}
+
 export const dreaminaProvider: ProviderAdapter = {
   id: 'dreamina',
   displayName: 'Dreamina',
@@ -165,6 +197,8 @@ export const dreaminaProvider: ProviderAdapter = {
           `dreamina CLI auth failed: ${err instanceof Error ? err.message : String(err)}`,
         );
       }
+      const network = networkFailureMessage((err as { stderr?: string })?.stderr ?? '');
+      if (network) return quotaError('dreamina', config, 'error', network);
       return quotaError(
         'dreamina',
         config,

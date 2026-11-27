@@ -681,4 +681,223 @@ describe('QuotaScheduler', () => {
 
     scheduler.stop();
   });
+
+  // ── A network blip gets ONE early retry ───────────────────────────
+  //
+  // Observed live (2026-11-27): a proxy node switch reset every proxied
+  // channel's poll at once. Each blip lasted seconds, but the regular tick is
+  // a minute away (five for Claude), so the dashboard showed 采集失败 for far
+  // longer than the network was actually down.
+
+  const errorEnvelope = (error: string): ProviderQuota => ({
+    provider: 'test',
+    account: 'test-provider',
+    plan: 'unknown',
+    status: 'error',
+    windows: [],
+    fetchedAt: new Date().toISOString(),
+    error,
+  });
+  const NET_ERROR = 'fetch failed (ECONNRESET)';
+
+  /** An adapter that answers with `results` in order, then repeats the last one. */
+  function scriptedAdapter(results: ProviderQuota[], extra: { minPollIntervalMs?: number } = {}) {
+    const queue = [...results];
+    const fetchSpy = vi.fn(async (): Promise<ProviderQuota> => {
+      const next = queue.length > 1 ? queue.shift() : queue[0];
+      return next!;
+    });
+    const adapter: ProviderAdapter = {
+      id: 'test',
+      displayName: 'Test',
+      ...extra,
+      fetchQuota: fetchSpy as unknown as ProviderAdapter['fetchQuota'],
+    };
+    return { adapter, fetchSpy };
+  }
+
+  it('retries a network-path failure once, 10s later, without waiting for the regular tick', async () => {
+    const { adapter, fetchSpy } = scriptedAdapter([errorEnvelope(NET_ERROR), makeQuota(50)]);
+    const onPollError = vi.fn();
+    const scheduler = new QuotaScheduler({
+      registry: makeMockRegistry(adapter),
+      db: makeMockDb([makeProviderConfig()]),
+      onPollError,
+      baseIntervalMs: 60_000, // idle cadence: the tick is a minute out
+    });
+    scheduler.start();
+
+    await scheduler.pollNow(); // regular poll dies on the network
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(onPollError).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(fetchSpy).toHaveBeenCalledTimes(1); // not before the delay
+    await vi.advanceTimersByTimeAsync(2);
+    expect(fetchSpy).toHaveBeenCalledTimes(2); // the retry
+    expect(onPollError).toHaveBeenCalledTimes(1); // and it succeeded
+
+    scheduler.stop();
+  });
+
+  it('an adapter-wrapped network error counts too', async () => {
+    const { adapter, fetchSpy } = scriptedAdapter([
+      errorEnvelope('GET /api/www/member/account failed: fetch failed (UND_ERR_CONNECT_TIMEOUT)'),
+      makeQuota(50),
+    ]);
+    const scheduler = new QuotaScheduler({
+      registry: makeMockRegistry(adapter),
+      db: makeMockDb([makeProviderConfig()]),
+      baseIntervalMs: 60_000,
+    });
+    scheduler.start();
+
+    await scheduler.pollNow();
+    await vi.advanceTimersByTimeAsync(10_001);
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+
+    scheduler.stop();
+  });
+
+  it('a thrown network error gets the same retry', async () => {
+    const outcomes: Array<ProviderQuota | Error> = [
+      new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } }),
+      makeQuota(50),
+    ];
+    const fetchSpy = vi.fn(async (): Promise<ProviderQuota> => {
+      const next = outcomes.length > 1 ? outcomes.shift() : outcomes[0];
+      if (next instanceof Error) throw next;
+      return next;
+    });
+    const adapter: ProviderAdapter = {
+      id: 'test',
+      displayName: 'Test',
+      fetchQuota: fetchSpy as unknown as ProviderAdapter['fetchQuota'],
+    };
+    const scheduler = new QuotaScheduler({
+      registry: makeMockRegistry(adapter),
+      db: makeMockDb([makeProviderConfig()]),
+      baseIntervalMs: 60_000,
+    });
+    scheduler.start();
+
+    await scheduler.pollNow();
+    await vi.advanceTimersByTimeAsync(10_001);
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+
+    scheduler.stop();
+  });
+
+  it('an upstream answer is not retried early — HTTP errors, auth, throttling', async () => {
+    for (const [quota, why] of [
+      [errorEnvelope('HTTP 500: Internal Server Error'), 'HTTP status'],
+      [errorEnvelope('HTTP 401: '), 'auth'],
+      [{ ...errorEnvelope('fetch failed (ECONNRESET)'), status: 'auth_expired' } as ProviderQuota, 'auth envelope carrying network-looking text'],
+      [{ ...errorEnvelope('Anthropic is rate-limiting usage reads (HTTP 429)'), status: 'rate_limited' } as ProviderQuota, 'throttle'],
+    ] as const) {
+      const { adapter, fetchSpy } = scriptedAdapter([quota as ProviderQuota, makeQuota(50)]);
+      const scheduler = new QuotaScheduler({
+        registry: makeMockRegistry(adapter),
+        db: makeMockDb([makeProviderConfig()]),
+        onRateLimited: () => {},
+        baseIntervalMs: 60_000,
+      });
+      scheduler.start();
+
+      await scheduler.pollNow();
+      await vi.advanceTimersByTimeAsync(10_001);
+      expect(fetchSpy, why).toHaveBeenCalledTimes(1);
+
+      scheduler.stop();
+      vi.clearAllTimers();
+    }
+  });
+
+  it('the retry never schedules another: a second failure waits for the regular cadence', async () => {
+    const { adapter, fetchSpy } = scriptedAdapter([
+      errorEnvelope(NET_ERROR),
+      errorEnvelope(NET_ERROR),
+      makeQuota(50),
+    ]);
+    const scheduler = new QuotaScheduler({
+      registry: makeMockRegistry(adapter),
+      db: makeMockDb([makeProviderConfig()]),
+      baseIntervalMs: 60_000,
+    });
+    scheduler.start();
+
+    await scheduler.pollNow(); // fails → retry pending
+    await vi.advanceTimersByTimeAsync(10_001); // retry fails too
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    // an outage must not double the request rate: nothing until the tick
+    await vi.advanceTimersByTimeAsync(49_998);
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(2); // the 60s tick
+    expect(fetchSpy).toHaveBeenCalledTimes(3);
+
+    scheduler.stop();
+  });
+
+  it('the retry passes the adapter poll floor, but does not restart its clock', async () => {
+    // Claude-style upstream: one request per 5 minutes. The failed request
+    // got no answer, so the retry is not a second ask of the upstream — and
+    // forced polls stay spaced from the last REGULAR poll, not from the retry.
+    const { adapter, fetchSpy } = scriptedAdapter([errorEnvelope(NET_ERROR), makeQuota(50), makeQuota(50)], {
+      minPollIntervalMs: 300_000,
+    });
+    const scheduler = new QuotaScheduler({
+      registry: makeMockRegistry(adapter),
+      db: makeMockDb([makeProviderConfig()]),
+      baseIntervalMs: 600_000, // keep the scheduled tick out of this test's way
+    });
+    scheduler.start();
+
+    await scheduler.pollNow(); // regular poll at t=0, dies on the network
+    await vi.advanceTimersByTimeAsync(10_001); // retry at t=10s, inside the floor
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+
+    await scheduler.pollNow(); // forced at t=10s: floor says 300s from t=0
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(289_998); // t=299.999s
+    await scheduler.pollNow();
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(2); // t=300.001s — the floor has elapsed
+    await scheduler.pollNow();
+    expect(fetchSpy).toHaveBeenCalledTimes(3);
+
+    scheduler.stop();
+  });
+
+  it('a success before the retry fires cancels it', async () => {
+    const { adapter, fetchSpy } = scriptedAdapter([errorEnvelope(NET_ERROR), makeQuota(50)]);
+    const scheduler = new QuotaScheduler({
+      registry: makeMockRegistry(adapter),
+      db: makeMockDb([makeProviderConfig()]),
+      baseIntervalMs: 60_000,
+    });
+    scheduler.start();
+
+    await scheduler.pollNow(); // network failure → retry pending
+    await scheduler.pollNow(); // an immediate forced poll gets through
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(10_001);
+    expect(fetchSpy).toHaveBeenCalledTimes(2); // the retry was no longer needed
+
+    scheduler.stop();
+  });
+
+  it('stop() cancels a pending retry', async () => {
+    const { adapter, fetchSpy } = scriptedAdapter([errorEnvelope(NET_ERROR), makeQuota(50)]);
+    const scheduler = new QuotaScheduler({
+      registry: makeMockRegistry(adapter),
+      db: makeMockDb([makeProviderConfig()]),
+      baseIntervalMs: 60_000,
+    });
+    scheduler.start();
+
+    await scheduler.pollNow();
+    scheduler.stop();
+    await vi.advanceTimersByTimeAsync(10_001);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
 });

@@ -24,6 +24,7 @@ import { sortSnapshotsForDisplay, providerDisplayTier, withoutHiddenWindows } fr
 import type { HiddenWindows } from "./config.js";
 import type { QuotaScheduler } from "./scheduler.js";
 import { sortWindowsByKind } from "./windows.js";
+import { isNetworkFailure } from "./providers/base.js";
 import { PROVIDER_AUTH_META } from "./auth/provider-meta.js";
 
 /** Read and JSON-parse a request body (capped), null on empty/oversize/invalid. */
@@ -81,7 +82,18 @@ export interface QuotaApiProvider {
    * keeps serving its last good numbers — without this field stale data
    * is indistinguishable from live data.
    */
-  poll: { lastPollAt: string; lastStatus: string; lastError: string | null; plan?: string | null } | null;
+  poll: {
+    lastPollAt: string;
+    lastStatus: string;
+    lastError: string | null;
+    plan?: string | null;
+    /**
+     * Set when the failed poll died on the network path (proxy, DNS, route)
+     * rather than on the upstream: a different thing for a user to do about
+     * it than "this channel's collection is broken". Absent otherwise.
+     */
+    network?: boolean;
+  } | null;
   windows: Array<{
     windowName: string;
     windowKind: string;
@@ -138,12 +150,17 @@ export function buildQuotaResponse(
         priority(a.provider) - priority(b.provider) ||
         a.displayName.localeCompare(b.displayName),
     )
-    .map((p) => ({
+    .map((p) => {
+      const poll = db.getPollState(p.id);
+      return {
     providerId: p.id,
     displayName: p.displayName,
     providerType: p.provider,
     enabled: p.enabled,
-    poll: db.getPollState(p.id),
+    poll:
+      poll && poll.lastError && isNetworkFailure(poll.lastError)
+        ? { ...poll, network: true }
+        : poll,
     windows: sortWindowsByKind(byPid.get(p.id) ?? [], (w) => w.windowKind).map((w) => ({
       windowName: w.windowName,
       windowKind: w.windowKind,
@@ -154,7 +171,8 @@ export function buildQuotaResponse(
       resetAt: w.resetAt,
       timestamp: w.timestamp,
     })),
-  }));
+      };
+    });
 }
 
 export function startApiServer(options: ApiServerOptions): Promise<Server> {

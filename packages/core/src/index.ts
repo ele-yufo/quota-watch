@@ -3,6 +3,7 @@ export * from './types.js';
 export * from './windows.js';
 export * from './providers/index.js';
 export { codexProvider } from './providers/codex.js';
+export { isNetworkFailure } from './providers/base.js';
 export { QuotaDB, withoutHiddenWindows, type LatestSnapshot } from './db.js';
 export { QuotaScheduler } from './scheduler.js';
 export type { SchedulerConfig } from './scheduler.js';

@@ -128,6 +128,38 @@ function netErrorCode(err: unknown): string | null {
   return typeof code === 'string' ? code : null;
 }
 
+/**
+ * Failure codes that mean the connection path broke — proxy node switch,
+ * DNS, route flap, nothing listening — as opposed to the upstream answering
+ * with an error of its own (HTTP status, auth, throttle).
+ */
+const NETWORK_ERROR_CODES = new Set([
+  ...RETRYABLE_NET_CODES,
+  'ENOTFOUND',
+  'ECONNREFUSED',
+  'ETIMEDOUT',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_BODY_TIMEOUT',
+]);
+
+/**
+ * Did this failure come from the network path rather than the upstream?
+ * Takes the thrown error (code, or undici's cause.code) or the text an
+ * adapter wrapped it in — fetchJson ends those with the code in brackets:
+ * `GET /x failed: fetch failed (ECONNRESET)`.
+ */
+export function isNetworkFailure(err: unknown): boolean {
+  const text = typeof err === 'string' ? err : err instanceof Error ? err.message : '';
+  const code = netErrorCode(err) ?? /\(([A-Z][A-Z0-9_]+)\)\s*$/.exec(text)?.[1] ?? null;
+  // "Request timed out after 15000ms" (fetchJson) and "… timed out after
+  // 20000ms" (a CLI killed for hanging): the path was too slow to answer.
+  return (
+    (code !== null && NETWORK_ERROR_CODES.has(code)) || /timed out after \d+ms/i.test(text)
+  );
+}
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /**

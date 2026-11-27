@@ -5,6 +5,7 @@ import {
   percentWindow,
   httpStatusToQuotaStatus,
   fetchJson,
+  isNetworkFailure,
 } from '../../src/providers/base.js';
 import type { ProviderConfig } from '../../src/types.js';
 
@@ -81,6 +82,29 @@ describe('httpStatusToQuotaStatus', () => {
     expect(httpStatusToQuotaStatus(403)).toBe('auth_expired');
     expect(httpStatusToQuotaStatus(429)).toBe('error');
     expect(httpStatusToQuotaStatus(500)).toBe('error');
+  });
+});
+
+describe('isNetworkFailure', () => {
+  it('recognizes the path breaking: thrown codes, undici causes, adapter-wrapped text', () => {
+    const thrown = new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } });
+    expect(isNetworkFailure(thrown)).toBe(true);
+    expect(isNetworkFailure(Object.assign(new Error('connect failed'), { code: 'ECONNREFUSED' }))).toBe(true);
+    // what an adapter hands the scheduler: fetchJson's text behind its own prefix
+    expect(isNetworkFailure('GET /api/www/member/account failed: fetch failed (UND_ERR_CONNECT_TIMEOUT)')).toBe(true);
+    expect(isNetworkFailure('Request timed out after 15000ms')).toBe(true);
+  });
+
+  it('does not mistake an upstream answer for a network failure', () => {
+    // HTTP statuses, throttles, auth and dead logins are the provider answering
+    expect(isNetworkFailure('HTTP 504: ')).toBe(false);
+    expect(isNetworkFailure('HTTP 401: ')).toBe(false);
+    expect(isNetworkFailure('Rate limited (429), cooling down')).toBe(false);
+    // a code that is not a network code, even in the trailing-bracket shape
+    expect(isNetworkFailure('LibTV rejected the login (NOT_LOGGED_IN)')).toBe(false);
+    expect(isNetworkFailure('dreamina user_credit failed: Command failed: dreamina user_credit')).toBe(false);
+    expect(isNetworkFailure(undefined)).toBe(false);
+    expect(isNetworkFailure(new Error('plain boom'))).toBe(false);
   });
 });
 

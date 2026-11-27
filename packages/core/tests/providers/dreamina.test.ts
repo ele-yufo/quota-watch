@@ -13,6 +13,7 @@ vi.mock('node:fs', async (importOriginal) => ({
 const { dreaminaProvider, parseCreditOutput, _resetCreditGuard } = await import(
   '../../src/providers/dreamina.js'
 );
+const { isNetworkFailure } = await import('../../src/providers/base.js');
 const { execFile } = await import('node:child_process');
 const { existsSync } = await import('node:fs');
 
@@ -172,6 +173,51 @@ describe('dreaminaProvider', () => {
     const result = await dreaminaProvider.fetchQuota(makeConfig());
     expect(result.status).toBe('error');
     expect(result.error).toContain('timed out');
+    // a hang is the path being too slow to answer: the scheduler retries it early
+    expect(isNetworkFailure(result.error)).toBe(true);
+  });
+
+  // ── Network-path failures name their code ──────────────────────────
+  //
+  // The CLI is a Go binary: during a proxy node switch it fails on every poll
+  // like the HTTP adapters do, but in Go's words. quota-watch classifies by
+  // code, so an unmapped failure read as a broken collector — no early retry,
+  // and 采集失败 on a row where every neighbour said the network was down.
+  // Wordings below were read off the binary against a local stand-in proxy.
+
+  it('a Go network error on stderr becomes a network failure the scheduler recognizes', async () => {
+    const wording = [
+      ['read tcp 127.0.0.1:1->127.0.0.1:2: read: connection reset by peer', 'ECONNRESET'],
+      ['proxyconnect tcp: dial tcp 127.0.0.1:9: connect: connection refused', 'ECONNREFUSED'],
+      ['context deadline exceeded (Client.Timeout exceeded while awaiting headers)', 'ETIMEDOUT'],
+    ] as const;
+    for (const [reason, code] of wording) {
+      mockCliFail(
+        Object.assign(new Error('Command failed: dreamina user_credit'), {
+          stderr: `do request: Get "https://jimeng.jianying.com/dreamina/cli/v1/dreamina_cli_user_info": ${reason}`,
+          killed: false,
+        }),
+      );
+
+      const result = await dreaminaProvider.fetchQuota(makeConfig());
+      expect(result.status).toBe('error');
+      expect(result.error).toBe(`dreamina user_credit failed: network path broke — ${reason} (${code})`);
+      expect(isNetworkFailure(result.error)).toBe(true);
+    }
+  });
+
+  it('any other stderr is neither echoed nor read as a network failure', async () => {
+    mockCliFail(
+      Object.assign(new Error('Command failed: dreamina user_credit'), {
+        stderr: 'Error: credit service unavailable for account 123456',
+        killed: false,
+      }),
+    );
+
+    const result = await dreaminaProvider.fetchQuota(makeConfig());
+    expect(result.status).toBe('error');
+    expect(result.error).toBe('dreamina user_credit failed: Command failed: dreamina user_credit');
+    expect(isNetworkFailure(result.error)).toBe(false);
   });
 
   it('classifies by process end, not leftover stderr: killed + login text stays a timeout', async () => {

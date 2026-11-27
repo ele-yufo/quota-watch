@@ -159,6 +159,11 @@ The daemon is the hub: it polls providers, persists snapshots to SQLite, and ser
 one HTTPS API (`/health`, `/quota`, `/poll`, `/mcp`). The web dashboard and MCP
 clients are views of it.
 
+A poll that dies on the network path (proxy node switch, DNS, route flap) is retried
+once 10s later rather than at the next tick, and while such a failure stands `/quota`
+marks the channel with `poll.network: true` — the dashboard shows that as the network
+being down, not as the channel's collection being broken.
+
 ## Configuration
 
 `~/.quota-watch/config.json` (created on demand):

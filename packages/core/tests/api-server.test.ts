@@ -161,6 +161,33 @@ describe('daemon API server', () => {
     expect(body2[0]!.windows.length).toBeGreaterThan(0);
   });
 
+  it('GET /quota flags a failed poll that died on the network path, and only that', async () => {
+    await listen(null);
+    const read = async () =>
+      (
+        (await (await api('/quota')).json()) as Array<{
+          poll: { lastError: string | null; network?: boolean };
+        }>
+      )[0]!.poll;
+
+    // proxy node switch, DNS, route: the channel is fine, the path to it broke
+    db.recordPoll('test-1', 'error', 'fetch failed (ECONNRESET)');
+    expect(await read()).toMatchObject({ lastError: 'fetch failed (ECONNRESET)', network: true });
+    db.recordPoll('test-1', 'error', 'GET /x failed: fetch failed (UND_ERR_CONNECT_TIMEOUT)');
+    expect((await read()).network).toBe(true);
+
+    // the upstream answering (HTTP status, auth) is not a network failure
+    db.recordPoll('test-1', 'error', 'HTTP 500: Internal Server Error');
+    expect((await read()).network).toBeUndefined();
+    db.recordPoll('test-1', 'error', 'dreamina user_credit failed: Command failed: dreamina user_credit');
+    expect((await read()).network).toBeUndefined();
+
+    // a healthy poll carries no flag at all
+    db.recordPoll('test-1', 'ok');
+    expect(await read()).toMatchObject({ lastStatus: 'ok' });
+    expect((await read()).network).toBeUndefined();
+  });
+
   it('POST /poll?provider=x polls only that provider', async () => {
     await listen(null);
     const res = await api('/poll?provider=test-1', { method: 'POST' });

@@ -137,6 +137,10 @@ quota-watch/
 daemon 是中枢:轮询各家、把快照存进 SQLite、对外提供一个 HTTPS API(`/health`、
 `/quota`、`/poll`、`/mcp`)。网页仪表盘与 MCP 客户端都是它的视图。
 
+采集请求如果是断在网络路径上(代理切节点、DNS、路由抖动),10 秒后补采一次,不等下一轮;
+这类失败还在时,`/quota` 用 `poll.network: true` 标出该渠道——仪表盘显示「网络不通」,
+而不是「采集失败」。
+
 ## 配置
 
 `~/.quota-watch/config.json`(按需创建):

@@ -56,6 +56,8 @@ export interface PollState {
   lastError: string | null;
   /** Subscription tier as reported by the provider's own API, if it reports one. */
   plan?: string | null;
+  /** The failed poll died on the network path (proxy, DNS, route), not on the upstream. */
+  network?: boolean;
 }
 
 /** One provider row of GET /api/quota. */
