@@ -1,5 +1,6 @@
 import {
   resolveCliTokens,
+  resolveColabCli,
   resolveOpenCodeGoCredentials,
   getProviderAuthMeta,
 } from '@quota-watch/core';
@@ -40,6 +41,17 @@ export async function GET(request: NextRequest) {
     });
   }
 
+  if (slug === 'colab') {
+    const cli = resolveColabCli();
+    if (!cli) {
+      return Response.json({
+        found: false,
+        hint: meta.cliLoginHint ?? '安装并登录官方 `colab` CLI',
+      });
+    }
+    return Response.json({ found: true, source: 'colab-cli' });
+  }
+
   // antigravity: read straight off the running IDE's language server — there
   // is no credential file to find (the CLI credential source was removed with
   // the cloud path). The scan only has to say "ready": without this the
@@ -52,6 +64,7 @@ export async function GET(request: NextRequest) {
       hint: '无需配置：打开 Antigravity 编辑器并保持登录即可',
     });
   }
+
   if (meta.authKind !== 'oauth-file') {
     return Response.json({ found: false, reason: 'not a file-based provider' });
   }

@@ -16,6 +16,7 @@ const UNIT_SUFFIX: Record<string, string> = {
   tokens: "tok",
   requests: "req",
   credits: "cr",
+  cu: "CU",
 };
 
 /** Format a used/total pair according to unit semantics. */
@@ -29,6 +30,8 @@ export function formatUsage(
       return { used: "$" + used.toFixed(2), total: "$" + total.toFixed(2), suffix: "" };
     case "cny":
       return { used: "¥" + used.toFixed(2), total: "¥" + total.toFixed(2), suffix: "" };
+    case "cu":
+      return { used: used.toFixed(2), total: total.toFixed(2), suffix: "CU" };
     case "percent":
       return { used: used.toFixed(0) + "%", total: total.toFixed(0) + "%", suffix: "" };
     case "tokens":
@@ -56,6 +59,7 @@ export function headline(
 export function formatBalance(remaining: number, unit: string): string {
   if (unit === "usd") return "$" + remaining.toFixed(2);
   if (unit === "cny") return "¥" + remaining.toFixed(2);
+  if (unit === "cu") return `${remaining.toFixed(2)} CU`;
   return formatCount(remaining) + (unit !== "unknown" ? ` ${unit}` : "");
 }
 

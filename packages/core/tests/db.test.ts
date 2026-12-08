@@ -256,6 +256,7 @@ describe("sortSnapshotsForDisplay", () => {
       row("antigravity", "Antigravity", "session"),
       row("commandcode", "Command Code", "session"),
       row("opencode-go", "OpenCode Go", "session"),
+      row("colab", "Google Colab", "balance"),
       row("libtv", "LibTV", "balance"),
       row("dreamina", "Dreamina", "balance"),
     ];
@@ -268,6 +269,7 @@ describe("sortSnapshotsForDisplay", () => {
       "OpenCode Go",
       "Grok",
       "Kimi",
+      "Google Colab",
       "LibTV",
       "Dreamina",
       "AIHubMix",
@@ -298,8 +300,9 @@ describe("sortSnapshotsForDisplay", () => {
     expect(providerDisplayTier([])).toBe(2);
     expect(providerDisplayTier([row("aihubmix", "AIHubMix", "balance")])).toBe(1);
     expect(providerDisplayTier([row("dreamina", "Dreamina", "balance")])).toBe(0);
-    // LibTV's membership credits are pinned the same way (-2), ahead of Dreamina
+    // LibTV (-2) and Colab (-3) are pinned the same way, ahead of Dreamina
     expect(providerDisplayTier([row("libtv", "LibTV", "balance")])).toBe(0);
+    expect(providerDisplayTier([row("colab", "Google Colab", "balance")])).toBe(0);
     expect(providerDisplayTier([row("claude", "Claude Code", "session")])).toBe(0);
     expect(
       providerDisplayTier([

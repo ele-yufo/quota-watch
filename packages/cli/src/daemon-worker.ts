@@ -29,6 +29,7 @@ import {
   commandcodeProvider,
   dreaminaProvider,
   libtvProvider,
+  colabProvider,
   deepseekProvider,
   openrouterProvider,
   aihubmixProvider,
@@ -115,6 +116,7 @@ async function main(): Promise<void> {
   registry.register(commandcodeProvider);
   registry.register(dreaminaProvider);
   registry.register(libtvProvider);
+  registry.register(colabProvider);
   registry.register(deepseekProvider);
   registry.register(openrouterProvider);
   registry.register(aihubmixProvider);

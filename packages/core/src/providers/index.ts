@@ -26,3 +26,4 @@ export { deepseekProvider } from './deepseek.js';
 export { openrouterProvider } from './openrouter.js';
 export { aihubmixProvider } from './aihubmix.js';
 export { orcarouterProvider } from './orcarouter.js';
+export { colabProvider, resolveColabCli, validateColabOptions } from './colab.js';

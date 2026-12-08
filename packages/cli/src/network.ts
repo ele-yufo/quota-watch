@@ -1,44 +1,42 @@
-import { execFileSync } from 'node:child_process';
 import * as http from 'node:http';
+import { proxyEnvironment, withSystemProxyEnv } from '@quota-watch/core';
 
-/** launchd does not inherit shell proxies; Node does not read macOS proxies. */
-export function proxyEnvironment(env: NodeJS.ProcessEnv, systemProxy: string): NodeJS.ProcessEnv {
-  const result = { ...env };
-  if (!env.https_proxy && !env.HTTPS_PROXY && !env.http_proxy && !env.HTTP_PROXY) {
-    const value = (key: string) => systemProxy.match(new RegExp(`^\\s*${key} : (.+)$`, 'm'))?.[1]?.trim();
-    for (const protocol of ['HTTP', 'HTTPS']) {
-      const host = value(`${protocol}Proxy`);
-      const port = Number(value(`${protocol}Port`));
-      if (value(`${protocol}Enable`) === '1' && host && Number.isInteger(port) && port > 0 && port <= 65535) {
-        result[`${protocol}_PROXY`] = `http://${host.includes(':') ? `[${host}]` : host}:${port}`;
-      }
-    }
-  }
-  // Local daemon/CLI and local provider APIs must never go through a proxy.
-  result.no_proxy = ['localhost', '127.0.0.1', '::1', env.no_proxy ?? env.NO_PROXY ?? ''].filter(Boolean).join(',');
-  return result;
-}
+export { proxyEnvironment };
 
-export function configureNetwork(): string {
-  let systemProxy = '';
-  if (process.platform === 'darwin') {
-    systemProxy = execFileSync('/usr/sbin/scutil', ['--proxy'], { encoding: 'utf8', timeout: 3000 });
-  }
-  const env = proxyEnvironment(process.env, systemProxy);
+/**
+ * Install the proxy for this process. Never throws: a proxy is an
+ * optimization, not a precondition, and this runs at import for every CLI
+ * command and at the top of the daemon's startup — where a throw is every
+ * command failing and a crash loop under launchd KeepAlive.
+ */
+export function applyGlobalProxy(env: NodeJS.ProcessEnv): string {
   if (!env.https_proxy && !env.HTTPS_PROXY && !env.http_proxy && !env.HTTP_PROXY) return 'direct';
   const configure = (http as typeof http & {
     setGlobalProxyFromEnv?: (env: NodeJS.ProcessEnv) => unknown;
   }).setGlobalProxyFromEnv;
   if (!configure) {
     // Old-but-supported Node (20/22): degrade to direct instead of killing
-    // every CLI invocation at import time — a proxy is an optimization, not
-    // a precondition, and the daemon polls local + domestic endpoints fine.
+    // every CLI invocation at import time — the daemon polls local +
+    // domestic endpoints fine.
     console.error(
       '[quota-watch] proxy configured but this Node lacks native proxy support ' +
         '(need 24.14+/25.4+) — continuing with direct connections',
     );
     return 'direct (proxy unsupported on this node)';
   }
-  configure(env);
+  try {
+    configure(env);
+  } catch (err) {
+    // Node rejects a malformed setting by throwing ERR_PROXY_INVALID_CONFIG
+    console.error(
+      `[quota-watch] proxy settings rejected (${err instanceof Error ? err.message : String(err)}) — ` +
+        'continuing with direct connections',
+    );
+    return 'direct (proxy settings rejected)';
+  }
   return 'proxy enabled (environment or macOS system settings)';
+}
+
+export function configureNetwork(): string {
+  return applyGlobalProxy(withSystemProxyEnv(process.env));
 }

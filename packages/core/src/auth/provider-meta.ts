@@ -24,7 +24,8 @@ export interface ProviderAuthMeta {
     | "codex-cli"
     | "grok-cli"
     | "dreamina-cli"
-    | "libtv-cli";
+    | "libtv-cli"
+    | "colab-cli";
   /** for oauth-file: how the user creates that file if it's missing */
   cliLoginHint?: string;
   /** for api-key: the credential fields the adapter reads (1..n) */
@@ -37,10 +38,12 @@ export interface ProviderAuthMeta {
   displayPriority?: number;
   /**
    * false = the account's quota is NOT model-dispatch headroom (media
-   * generation credits), so recommend_channel excludes it instead of ranking
-   * its time windows against coding plans. Default true.
+   * generation credits, GPU/TPU compute units), so recommend_channel excludes
+   * it instead of ranking its windows against coding plans. Default true.
    */
   dispatchable?: boolean;
+  /** Reason surfaced by recommend_channel when dispatchable is false. */
+  nonDispatchReason?: string;
 }
 
 export const PROVIDER_AUTH_META: ProviderAuthMeta[] = [
@@ -148,6 +151,29 @@ export const PROVIDER_AUTH_META: ProviderAuthMeta[] = [
     displayPriority: -1,
     cliSource: "dreamina-cli",
     cliLoginHint: "登录一次官方 CLI：`dreamina login`（配额查询直接复用 CLI 登录态）",
+  },
+  {
+    slug: "colab",
+    displayName: "Google Colab",
+    authKind: "oauth-file",
+    // Pinned above PAYG alongside LibTV (-2) and Dreamina (-1): GPU/TPU CU balance.
+    displayPriority: -3,
+    dispatchable: false,
+    nonDispatchReason: "not a model-dispatch channel — quota is Colab compute units",
+    cliSource: "colab-cli",
+    cliLoginHint: "登录一次官方 CLI：`colab usage`（自动复用本机 OAuth 凭据）",
+    fields: [
+      {
+        key: "monthlyCu",
+        label: "每月 CU 额度（可选）",
+        hint: "例如 2500；填写后按该上限显示消耗进度条，留空仅显示剩余 CU",
+      },
+      {
+        key: "resetDay",
+        label: "每月重置日（可选，1–31）",
+        hint: "例如 3；配合每月 CU 额度按本地每月该日 00:00 推算倒计时，留空不推算",
+      },
+    ],
   },
   {
     // Official libtv CLI's login (credentials.json). The CLI exposes no credit

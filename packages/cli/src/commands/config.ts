@@ -20,10 +20,12 @@ import {
   commandcodeProvider,
   dreaminaProvider,
   libtvProvider,
+  colabProvider,
   deepseekProvider,
   openrouterProvider,
   aihubmixProvider,
   orcarouterProvider,
+  validateColabOptions,
 } from '@quota-watch/core';
 import type { ProviderAdapter, ProviderAuthMeta, ProviderConfig } from '@quota-watch/core';
 
@@ -40,6 +42,7 @@ const ADAPTER_BY_SLUG: Record<string, ProviderAdapter> = {
   commandcode: commandcodeProvider,
   dreamina: dreaminaProvider,
   libtv: libtvProvider,
+  colab: colabProvider,
   deepseek: deepseekProvider,
   openrouter: openrouterProvider,
   aihubmix: aihubmixProvider,
@@ -81,12 +84,20 @@ function promptsFor(m: ProviderAuthMeta): ProviderMeta['credentialPrompts'] {
       type: 'text',
     }));
   }
+  const extraFields = (m.fields ?? []).map((f) => ({
+    name: f.key,
+    message: f.hint ? `${f.label} (${f.hint})` : f.label,
+    type: 'text',
+  }));
   // oauth-file: prompt for token (manual-paste fallback — resolveCredentials
   // pulls the live token from the CLI file at fetch time anyway).
   if (m.slug === 'codex') {
-    return [{ name: 'token', message: 'Access token', type: 'text', initial: codexTokenInitial }];
+    return [{ name: 'token', message: 'Access token', type: 'text', initial: codexTokenInitial }, ...extraFields];
   }
-  return [{ name: 'token', message: 'OAuth token (可留空，自动读本机 CLI 凭据)', type: 'text' }];
+  return [
+    { name: 'token', message: 'OAuth token (可留空，自动读本机 CLI 凭据)', type: 'text' },
+    ...extraFields,
+  ];
 }
 
 // PROVIDER_AUTH_META is shared with the web /setup UI — one list, no drift.
@@ -204,6 +215,15 @@ async function cmdAdd(providerSlug: string | undefined): Promise<void> {
     }
     credentials[prompt.name] = value;
   }
+  if (meta.slug === 'colab') {
+    // the adapter ignores an unusable allowance or reset day; say so now
+    // instead of saving a channel whose monthly bar never appears
+    const problem = validateColabOptions(credentials);
+    if (problem) {
+      console.error(chalk.red(`${problem} — provider not saved. Re-run config add.`));
+      return;
+    }
+  }
 
   const now = new Date().toISOString();
   const config: ProviderConfig = {
@@ -316,8 +336,12 @@ async function cmdTest(providerIdOrName: string | undefined): Promise<void> {
         if (w.kind === 'balance') {
           const money = w.unit === 'cny' ? '¥' : w.unit === 'usd' ? '$' : '';
           const left = Math.max(0, w.remaining);
-          const remaining = money ? `${money}${left.toFixed(2)}` : `${left} ${w.unit}`;
-          console.log(`  ${w.name}: ${remaining} remaining (pay-as-you-go, no reset)`);
+          const remaining = money
+            ? `${money}${left.toFixed(2)}`
+            : w.unit === 'cu'
+              ? `${left.toFixed(2)} CU`
+              : `${left} ${w.unit}`;
+          console.log(`  ${w.name}: ${remaining} remaining (no reset)`);
         } else {
           const usedPct = (100 - w.remainingPct).toFixed(1);
           console.log(

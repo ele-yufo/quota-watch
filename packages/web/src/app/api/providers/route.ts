@@ -4,6 +4,7 @@ import {
   getProviderAuthMeta,
   resolveOpenCodeGoCredentials,
   readShellEnvVar,
+  validateColabOptions,
 } from '@quota-watch/core';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
@@ -89,13 +90,31 @@ export async function POST(request: NextRequest) {
     const fields = meta.fields ?? [{ key: 'apiKey', label: 'API Key' }];
     for (const field of fields) {
       const value = bodyCredentials?.[field.key] ?? (fields.length === 1 ? apiKey : undefined);
-      if (!value?.trim()) {
+      if (typeof value !== 'string' || !value.trim()) {
         return Response.json({ error: `${field.key} required` }, { status: 400 });
       }
       credentials[field.key] = value.trim();
     }
+  } else {
+    // oauth-file: the token is resolved from the CLI store at fetch time,
+    // while optional provider settings (Colab's monthly CU allowance and
+    // reset day) may be stored.
+    for (const field of meta.fields ?? []) {
+      const raw = bodyCredentials?.[field.key];
+      if (raw === undefined || raw === null) continue;
+      // a number sent by an API client used to reach `.trim()` and answer 500
+      if (typeof raw !== 'string') {
+        return Response.json({ error: `${field.label}：要填文本` }, { status: 400 });
+      }
+      if (raw.trim()) credentials[field.key] = raw.trim();
+    }
+    if (slug === 'colab') {
+      // The adapter reads these leniently: an unusable value would be saved
+      // without a word, and the monthly bar would simply never appear.
+      const problem = validateColabOptions(credentials);
+      if (problem) return Response.json({ error: problem }, { status: 400 });
+    }
   }
-  // oauth-file: credentials intentionally empty — resolved from CLI file at fetch time
 
   const now = new Date().toISOString();
   const config = {

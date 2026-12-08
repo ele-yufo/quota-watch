@@ -176,6 +176,27 @@ describe('recommend_channel', () => {
     ]);
   });
 
+  it('excludes Colab compute units from recommend_channel while keeping get_quota_overview', async () => {
+    addProvider('colab-main', 'colab', [{ name: 'balance (CU)', kind: 'balance', used: 0 }]);
+    addProvider('kimi-main', 'kimi', [{ name: 'session (5h)', kind: 'session', used: 30 }]);
+
+    const { recommendation, ranking } = await call<{
+      recommendation: string | null;
+      ranking: Ranked[];
+    }>('recommend_channel');
+    const colab = ranking.find((r) => r.providerId === 'colab-main')!;
+    expect(colab.score).toBeNull();
+    expect(colab.reasons).toEqual(['not a model-dispatch channel — quota is Colab compute units']);
+    expect(recommendation).toBe('kimi-main');
+
+    const overview = await call<Array<{ providerId: string; windows: Array<{ windowName: string }> }>>(
+      'get_quota_overview',
+    );
+    expect(overview.find((p) => p.providerId === 'colab-main')!.windows.map((w) => w.windowName)).toEqual([
+      'balance (CU)',
+    ]);
+  });
+
   // ── Throttling is a wait, not a failure ──────────────────────────────
   //
   // Claude's usage endpoint throttles for up to an hour at a time. Reading

@@ -77,15 +77,22 @@ export function statusCommand(program: Command): void {
         }
 
         for (const row of rows) {
-          // Balance windows (PAYG): headline the remaining balance, skip the
-          // quota bar and pace — there is no reset cycle to pace against.
+          // Balance windows (PAYG / CU): headline the remaining balance, skip
+          // the quota bar and pace — there is no reset cycle to pace against.
           const isBalance = row.windowKind === 'balance';
           const remaining = Math.max(0, row.total - row.used);
           const money = row.unit === 'cny' ? '¥' : row.unit === 'usd' ? '$' : '';
-          const usedStr = isBalance && money ? chalk.dim('—') : formatTokens(row.used);
+          const isCu = row.unit === 'cu';
+          const usedStr = isBalance && (money || isCu)
+            ? chalk.dim('—')
+            : isCu
+              ? `${row.used.toFixed(2)} CU`
+              : formatTokens(row.used);
           const totalStr = isBalance && money
             ? `${money}${remaining.toFixed(2)}`
-            : formatTokens(row.total);
+            : isCu
+              ? `${(isBalance ? remaining : row.total).toFixed(2)} CU`
+              : formatTokens(row.total);
           const bar = isBalance ? chalk.dim('—') : renderQuotaBar(row.remainingPct, 16);
 
           const pred = predictions.get(`${row.providerId}:${row.windowName}`);

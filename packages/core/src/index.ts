@@ -4,6 +4,7 @@ export * from './windows.js';
 export * from './providers/index.js';
 export { codexProvider } from './providers/codex.js';
 export { isNetworkFailure } from './providers/base.js';
+export { proxyEnvironment, withSystemProxyEnv } from './proxy.js';
 export { QuotaDB, withoutHiddenWindows, type LatestSnapshot, type PollState, type PollStatus } from './db.js';
 export { QuotaScheduler } from './scheduler.js';
 export type { SchedulerConfig } from './scheduler.js';

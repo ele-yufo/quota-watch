@@ -115,7 +115,6 @@ export function claudeKeychainReadError(): string | null {
   return lastKeychainError;
 }
 
-
 /**
  * Forget the cached keychain read. Called after a refresh wrote new tokens to
  * the item: the cache would otherwise hand out the replaced token for up to a

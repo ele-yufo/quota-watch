@@ -151,15 +151,19 @@ export function createMcpServer(db: QuotaDB, hiddenWindows?: HiddenWindows): Mcp
       const snapshots = withoutHiddenWindows(db.getLatestSnapshots(), hiddenWindows);
 
       const ranked = providers.map((p) => {
-        // Media-generation credits (LibTV) are not dispatch headroom: their
-        // month-kind grant would otherwise rank against coding plans.
-        if (getProviderAuthMeta(p.provider)?.dispatchable === false) {
+        // Media-generation credits (LibTV) and compute units (Colab) are not
+        // model-dispatch headroom: their windows would otherwise rank against coding plans.
+        const authMeta = getProviderAuthMeta(p.provider);
+        if (authMeta?.dispatchable === false) {
           return {
             providerId: p.id,
             displayName: p.displayName,
             providerType: p.provider,
             score: null,
-            reasons: ['not a model-dispatch channel — quota is media-generation credits'],
+            reasons: [
+              authMeta.nonDispatchReason ??
+                'not a model-dispatch channel — quota is media-generation credits',
+            ],
           };
         }
         const windows = snapshots.filter((s) => s.providerId === p.id);

@@ -30,7 +30,7 @@ shows you — everywhere you look — exactly how much is left and when it reset
 
 ## Highlights
 
-- 🛰 **14 providers, natively integrated** — Claude Code, Codex (your ChatGPT plan's Codex quota), GLM, OpenCode Go, Kimi, Antigravity, Grok, Command Code, plus balances from Dreamina (即梦 credits), LibTV and pay-as-you-go DeepSeek, OpenRouter, AIHubMix and OrcaRouter. Direct HTTP polling (two exceptions: Antigravity is read off its running IDE's local language server; Dreamina runs its official CLI — the credit API needs request signing). GitHub Copilot is on the roadmap.
+- 🛰 **15 providers, natively integrated** — Claude Code, Codex (your ChatGPT plan's Codex quota), GLM, OpenCode Go, Kimi, Antigravity, Grok, Command Code, plus balances from Google Colab, Dreamina (即梦 credits), LibTV and pay-as-you-go DeepSeek, OpenRouter, AIHubMix and OrcaRouter. Direct HTTP polling (three exceptions: Antigravity reads its running IDE's local language server; Dreamina and Google Colab shell out to their official CLIs — Dreamina's credit API needs request signing, and Colab's CLI owns its OS keyring ACL). GitHub Copilot is on the roadmap.
 - ⚡ **Near-realtime** — ~10 s when usage is moving, backing off when idle. GLM tips over its cap and you see it in seconds, not half an hour.
 - 🧭 **One unified model** — every quota window carries a *kind* (session · day · week · month · balance), so `5h`, `7d` and `1mo` always read the same order across every surface.
 - 🔀 **Per-provider on/off switch** — pause a subscription and it stops polling *and* disappears from the dashboard; resume it any time from the setup page.
@@ -79,7 +79,7 @@ For agent harnesses, `quota-watch mcp` serves two MCP tools over stdio:
 | Tool | What it answers |
 |---|---|
 | `get_quota_overview` | All channels: windows, remaining %, resets, burn predictions, last-poll freshness |
-| `recommend_channel` | Headroom-ranked channel list for dispatching a task (staleness- and error-aware). Media-credit accounts such as LibTV are listed but never ranked — their credits don't buy model dispatch. A channel waiting out upstream rate limits is still ranked on its last reading while that is under 2h old — the reason says so |
+| `recommend_channel` | Headroom-ranked channel list for dispatching a task (staleness- and error-aware). Non-dispatch channels such as LibTV (media credits) and Google Colab (compute units) are listed but never ranked — their quota doesn't buy model dispatch. A channel waiting out upstream rate limits is still ranked on its last reading while that is under 2h old — the reason says so |
 
 Register it with your harness, e.g. Claude Code:
 
@@ -131,6 +131,7 @@ security notes.
 | Antigravity | 5h + weekly Gemini pool, 5h + weekly Claude+GPT pool | Read off the running IDE's language server (Connect RPC; since IDE 2.35.1 its token arrives through the process environment) via `RetrieveUserQuotaSummary` — the same data the IDE's own quota UI shows. That is the only source: quota-watch makes no request to Google for it. The IDE closed or signed out means no truthful reading, and the channel says so |
 | Grok | monthly credits | reuses the xAI OAuth store shared by `grok login` / cliproxyapi (`~/.cli-proxy-api/xai-*.json`), auto-refresh |
 | Command Code | 5h session, 7d weekly, 1mo monthly (credits) | GOAT/Pro/Max plan API key (`user_…`); read live from `$COMMANDCODE_API_KEY` in `~/.shell_env` each poll (DB value is fallback) |
+| Google Colab | Compute Units (CU) balance (+ optional monthly CU bar, reset-day countdown & active runtime count/rate) | reuses the official `colab` CLI (`google-colab-cli`) by running `colab --auth oauth2 usage` — the CLI owns OS keyring access, refresh, and `/tun/m/ccu-info` |
 | Dreamina | credit balance (+ VIP tier label) | reuses the official `dreamina` CLI's own OAuth login state — the credit API needs request signing only the binary implements, so the adapter runs `dreamina user_credit` (signed HTTP reimplementation is not viable) |
 | LibTV | membership credits per period (1mo, with reset) + gift credits (the pool generation drains first) + account-wide credit balance | reuses the official `libtv` CLI's login (`~/.libtv/credentials.json`, or `$LIBTV_TOKEN` — the CLI's own precedence). The CLI reports no credit figure, so the adapter calls LibTV's own member endpoints with that login; they are undocumented, so a server-side change needs a fix here. The gift pool reports no cap of its own — its bar is derived as everything outside the grant, and is dropped (not guessed) once recharged credits exist |
 | DeepSeek | account balance (CNY/USD) | pay-as-you-go API key; read live from `$DEEPSEEK_API_KEY` in `~/.shell_env` each poll (DB value is fallback) |
@@ -200,6 +201,8 @@ the file at startup — restart it after editing (the dashboard picks the change
 - **Claude / Codex / LibTV** reuse the tokens their official CLIs already
   stored on disk — nothing to paste. quota-watch refreshes the first two in place;
   LibTV's login is whatever `libtv login` last wrote (re-run it when it expires).
+  Google Colab delegates directly to the installed `colab` CLI so its keyring-backed
+  OAuth credentials never leave Python's keyring handler.
 - **Antigravity** stores no token at all: its quota is read off the running
   IDE's local language server, and quota-watch makes no request to Google for it.
 - Credentials you provide (GLM / Kimi / OpenCode Go) are written only to

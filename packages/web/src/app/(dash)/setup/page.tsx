@@ -100,13 +100,25 @@ export default function SetupPage() {
   async function connect(slug: string, autoImport = false) {
     setBusy(slug);
     setError(null);
+    const values = fieldValues[slug] ?? {};
+    const optionalCreds = Object.fromEntries(
+      Object.entries(values)
+        .map(([k, v]) => [k, v.trim()])
+        .filter(([, v]) => Boolean(v)),
+    );
+    const payload = autoImport
+      ? { slug, autoImport: true }
+      : Object.keys(optionalCreds).length > 0
+        ? { slug, credentials: optionalCreds }
+        : { slug };
     try {
       const r = await guard(fetch("/api/providers", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(autoImport ? { slug, autoImport: true } : { slug }),
+        body: JSON.stringify(payload),
       }));
       if (!r.ok) setError(await r.json().then((b) => b.error).catch(() => "连接失败"));
+      else setFieldValues((v) => ({ ...v, [slug]: {} }));
       await load();
     } catch {
       setError("连接失败：网络错误");
@@ -279,35 +291,56 @@ export default function SetupPage() {
                 ) : (
                   <div className="space-y-3">
                     {canScan && (
-                      <div className="flex items-center gap-3 flex-wrap">
-                        <button
-                          onClick={() => scan(m.slug)}
-                          disabled={busy === m.slug}
-                          className="font-mono text-[11px] text-ink border border-ink/40 px-3 py-1 hover:bg-ink/5 disabled:opacity-40"
-                        >
-                          {busy === m.slug ? "scanning…" : "扫描本机凭据"}
-                        </button>
-                        {scanRes?.found && (
-                          <>
-                            <span className="font-serif italic text-[12px] text-ink-2">
-                              已检测到
-                              {scanRes.account ? ` · ${scanRes.account}` : ""}
-                              {scanRes.expired ? " · 已过期，将自动刷新" : ""}
+                      <div className="space-y-2">
+                        {m.authKind === "oauth-file" && fields.length > 0 && (
+                          <div className="space-y-2">
+                            {fields.map((f) => (
+                              <input
+                                key={f.key}
+                                type="text"
+                                placeholder={f.hint ? `${f.label} — ${f.hint}` : f.label}
+                                value={values[f.key] ?? ""}
+                                onChange={(e) =>
+                                  setFieldValues((v) => ({
+                                    ...v,
+                                    [m.slug]: { ...v[m.slug], [f.key]: e.target.value },
+                                  }))
+                                }
+                                className="w-full bg-transparent border border-line font-mono text-[12px] text-ink px-3 py-1.5 outline-none focus:border-ink/60"
+                              />
+                            ))}
+                          </div>
+                        )}
+                        <div className="flex items-center gap-3 flex-wrap">
+                          <button
+                            onClick={() => scan(m.slug)}
+                            disabled={busy === m.slug}
+                            className="font-mono text-[11px] text-ink border border-ink/40 px-3 py-1 hover:bg-ink/5 disabled:opacity-40"
+                          >
+                            {busy === m.slug ? "scanning…" : "扫描本机凭据"}
+                          </button>
+                          {scanRes?.found && (
+                            <>
+                              <span className="font-serif italic text-[12px] text-ink-2">
+                                已检测到
+                                {scanRes.account ? ` · ${scanRes.account}` : ""}
+                                {scanRes.expired ? " · 已过期，将自动刷新" : ""}
+                              </span>
+                              <button
+                                onClick={() => connect(m.slug, Boolean(scanRes.importable))}
+                                disabled={busy === m.slug}
+                                className="font-mono text-[11px] text-paper bg-ink px-3 py-1 hover:bg-ink/80 disabled:opacity-40"
+                              >
+                                {scanRes.importable ? "一键导入" : "connect"}
+                              </button>
+                            </>
+                          )}
+                          {scanRes && !scanRes.found && (
+                            <span className="font-serif italic text-[12px] text-ink-3">
+                              {scanRes.hint ?? m.cliLoginHint ?? "未找到本机凭据"}
                             </span>
-                            <button
-                              onClick={() => connect(m.slug, Boolean(scanRes.importable))}
-                              disabled={busy === m.slug}
-                              className="font-mono text-[11px] text-paper bg-ink px-3 py-1 hover:bg-ink/80 disabled:opacity-40"
-                            >
-                              {scanRes.importable ? "一键导入" : "connect"}
-                            </button>
-                          </>
-                        )}
-                        {scanRes && !scanRes.found && (
-                          <span className="font-serif italic text-[12px] text-ink-3">
-                            {scanRes.hint ?? m.cliLoginHint ?? "未找到本机凭据"}
-                          </span>
-                        )}
+                          )}
+                        </div>
                       </div>
                     )}
 
