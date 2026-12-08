@@ -123,6 +123,12 @@ export function ProviderRow({ card, onOpen }: ProviderRowProps) {
             <span className="text-ochre normal-case tracking-[0.06em]">
               {" "}· 网络不通，数据可能滞后
             </span>
+          ) : card.poll?.lastStatus === "auth_expired" ? (
+            // The channel is fine; its login is not. Signing in again is the
+            // fix — "collection failed" sent people looking in the wrong place.
+            <span className="text-vermillion normal-case tracking-[0.06em]">
+              {" "}· 登录已失效，请重新登录（数据可能滞后）
+            </span>
           ) : card.poll && card.poll.lastStatus !== "ok" ? (
             <span className="text-ochre normal-case tracking-[0.06em]">
               {" "}· 采集失败，数据可能滞后

@@ -19,7 +19,7 @@
 import { createServer, type Server } from "node:https";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { readFileSync } from "node:fs";
-import type { QuotaDB } from "./db.js";
+import type { QuotaDB, PollState } from "./db.js";
 import { sortSnapshotsForDisplay, providerDisplayTier, withoutHiddenWindows } from "./db.js";
 import type { HiddenWindows } from "./config.js";
 import type { QuotaScheduler } from "./scheduler.js";
@@ -80,20 +80,17 @@ export interface QuotaApiProvider {
    * Live poll health from provider_poll_state. Clients MUST consult this:
    * windows below are change-only snapshots, so a provider stuck in error
    * keeps serving its last good numbers — without this field stale data
-   * is indistinguishable from live data.
+   * is indistinguishable from live data. `lastOkAt` dates the reading;
+   * `lastStatus` 'auth_expired' means the login, not the collection.
    */
-  poll: {
-    lastPollAt: string;
-    lastStatus: string;
-    lastError: string | null;
-    plan?: string | null;
+  poll: (PollState & {
     /**
      * Set when the failed poll died on the network path (proxy, DNS, route)
      * rather than on the upstream: a different thing for a user to do about
      * it than "this channel's collection is broken". Absent otherwise.
      */
     network?: boolean;
-  } | null;
+  }) | null;
   windows: Array<{
     windowName: string;
     windowKind: string;

@@ -124,9 +124,12 @@ export class QuotaScheduler {
         clearInterval(state.timer);
         state.timer = null;
       }
-      this.clearRecoveryPoll(id);
     }
     this.states.clear();
+    // Every pending retry, not only those of scheduled channels: one left by a
+    // poll that outlived its channel's removal would fire into the next start().
+    for (const timer of this.recoveryTimers.values()) clearTimeout(timer);
+    this.recoveryTimers.clear();
   }
 
   /** Re-sync scheduled polls with the DB: schedule new/enabled, drop removed/disabled. */
@@ -149,13 +152,23 @@ export class QuotaScheduler {
     return this.running;
   }
 
-  /** Force immediate poll for a specific provider, or all if omitted. */
+  /**
+   * Force immediate poll for a specific provider, or all if omitted. A forced
+   * poll that actually runs restarts that provider's regular tick, so the tick
+   * never lands closer to it than one interval (and so is never dropped for
+   * that — see restartInterval).
+   */
   async pollNow(providerId?: string): Promise<void> {
     if (providerId) {
-      await this.pollProvider(providerId);
-    } else {
-      const providers = this.config.db.listProviders().filter((p) => p.enabled);
-      await Promise.all(providers.map((p) => this.pollProvider(p.id)));
+      if (await this.pollProvider(providerId, { forced: true })) this.restartInterval(providerId);
+      return;
+    }
+    const providers = this.config.db.listProviders().filter((p) => p.enabled);
+    const ran = await Promise.all(
+      providers.map(async (p) => [p.id, await this.pollProvider(p.id, { forced: true })] as const),
+    );
+    for (const [id, polled] of ran) {
+      if (polled) this.restartInterval(id);
     }
   }
 
@@ -193,37 +206,61 @@ export class QuotaScheduler {
     }, interval);
   }
 
+  /**
+   * Start the provider's interval over from now.
+   *
+   * The regular tick used to be measured against the last poll of ANY kind
+   * and dropped when that was less than minPollIntervalMs ago. A forced poll
+   * just before a tick — the startup poll 20ms after start(), the dashboard's
+   * poll on entry — therefore cost the whole next interval: Claude went ten
+   * minutes between readings (live 2026-12-08: 75 such gaps in nine days of
+   * log, plus a handful of fifteen-minute ones). Restarting the tick here
+   * keeps both promises: no request closer than the interval, and none
+   * further than the interval either.
+   */
+  private restartInterval(providerId: string): void {
+    const state = this.states.get(providerId);
+    if (!state || !this.running) return;
+    if (state.timer !== null) clearInterval(state.timer);
+    state.timer = setInterval(() => {
+      void this.pollProvider(providerId);
+    }, state.currentInterval);
+  }
+
   private async pollProvider(
     providerId: string,
-    opts: { recovery?: boolean } = {},
-  ): Promise<void> {
+    opts: { recovery?: boolean; forced?: boolean } = {},
+  ): Promise<boolean> {
     const providerConfig = this.config.db.getProvider(providerId);
-    if (!providerConfig || !providerConfig.enabled) return;
+    if (!providerConfig || !providerConfig.enabled) return false;
 
     const adapter = this.config.registry.get(providerConfig.provider);
-    if (!adapter) return;
+    if (!adapter) return false;
 
     // Never two concurrent polls of one provider — see inFlightPolls.
-    if (this.inFlightPolls.has(providerId)) return;
+    if (this.inFlightPolls.has(providerId)) return false;
 
-    // Adapter-declared minimum spacing applies to EVERY entry path — the
-    // scheduled tick already respects it via clampInterval, but forced polls
-    // (dashboard auto-refresh every 60s, manual button) would otherwise slam
-    // rate-limited upstreams like Claude's 5-minute usage endpoint. Skip
-    // quietly: the scheduled tick owns the cadence.
-    // The one exception is the recovery poll: its predecessor never got an
+    // Adapter-declared minimum spacing applies to FORCED polls — the
+    // dashboard's poll on entry, the manual button — which would otherwise
+    // slam rate-limited upstreams like Claude's 5-minute usage endpoint.
+    // Skip quietly. A scheduled tick is not checked: its timer is clamped to
+    // at least the floor and restarted after every forced poll, so the check
+    // could only ever misfire on timer jitter a millisecond short of the
+    // floor — and drop a whole interval (see restartInterval).
+    // A recovery poll is the other exception: its predecessor never got an
     // answer, and waiting out a 5-minute floor to learn the network is back
     // is exactly the red-for-minutes this retry exists to remove. It is
     // single-shot, so it adds at most one request per outage.
     const minPollMs = adapter.minPollIntervalMs ?? 0;
     const lastStarted = this.lastPollStartedAt.get(providerId);
     if (
+      opts.forced &&
       !opts.recovery &&
       minPollMs > 0 &&
       lastStarted !== undefined &&
       Date.now() - lastStarted < minPollMs
     ) {
-      return;
+      return false;
     }
     // A recovery poll must not restart the floor's clock: forced polls are
     // still spaced from the last REGULAR poll, not from this retry.
@@ -234,6 +271,7 @@ export class QuotaScheduler {
     } finally {
       this.inFlightPolls.delete(providerId);
     }
+    return true;
   }
 
   private async runPoll(
@@ -276,17 +314,27 @@ export class QuotaScheduler {
     // state (recorded through onRateLimited) instead of "error" — which the
     // dashboard showed as 采集失败 and the MCP dispatcher treated as a dead
     // channel for as long as the upstream kept throttling.
+    // Any answer that is not a network failure also cancels a pending retry:
+    // the upstream has spoken, so there is nothing left to "recover".
     if (quota.status === 'rate_limited') {
+      this.clearRecoveryPoll(providerId);
       if (this.config.onRateLimited) this.config.onRateLimited(providerId, quota);
       else this.config.onPollError?.(providerId, new Error(quota.error ?? 'rate limited'));
       return;
     }
     if (quota.status !== 'ok') {
-      this.config.onPollError?.(providerId, new Error(quota.error ?? quota.status));
-      // Only a plain error can be the network: auth_expired and
-      // not_configured are answers about the credentials.
+      // The status rides along so a consumer can tell a dead login from a
+      // broken poll: on a dashboard, "sign in again" is the thing to say.
+      this.config.onPollError?.(
+        providerId,
+        Object.assign(new Error(quota.error ?? quota.status), { status: quota.status }),
+      );
       if (quota.status === 'error') {
+        // Only a plain error can be the network: auth_expired and
+        // not_configured are answers about the credentials.
         this.scheduleRecoveryPoll(providerId, quota.error ?? quota.status, isRecovery);
+      } else {
+        this.clearRecoveryPoll(providerId);
       }
       return;
     }
@@ -299,6 +347,7 @@ export class QuotaScheduler {
     // it: poll_state goes error, the dashboard flags 采集失败, and the last
     // good numbers stay visible with stale markers instead of silently rotting.
     if (quota.windows.length === 0) {
+      this.clearRecoveryPoll(providerId);
       this.config.onPollError?.(
         providerId,
         new Error('ok response carried no windows — upstream shape drifted'),
@@ -402,7 +451,10 @@ export class QuotaScheduler {
    * than doubling the request rate for the length of an outage.
    */
   private scheduleRecoveryPoll(providerId: string, err: unknown, isRecovery: boolean): void {
-    if (isRecovery || !this.running || this.recoveryTimers.has(providerId)) return;
+    // Only a scheduled (enabled) channel gets a retry: a poll that was in
+    // flight while its channel was removed or disabled must not leave one behind.
+    if (isRecovery || !this.running || !this.states.has(providerId)) return;
+    if (this.recoveryTimers.has(providerId)) return;
     if (!isNetworkFailure(err)) return;
     this.recoveryTimers.set(
       providerId,

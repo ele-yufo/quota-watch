@@ -111,4 +111,74 @@ describe('fetchWithRefresh — when a login gets refreshed', () => {
     expect(fetcher.fetchQuota).toHaveBeenCalledTimes(3);
     expect(refreshMock.refreshAndPersist).toHaveBeenCalledOnce();
   });
+
+  it('a dead login grounded until a given time is left alone — no refresh inside that hour', async () => {
+    // Claude after repeated refusals keeps the official client's hour of
+    // quiet. The ground covers the token endpoint: refreshing is part of the
+    // asking. (A new login is read by the credential reader and lifts it.)
+    const grounded = envelope({
+      status: 'auth_expired',
+      error: 'Anthropic keeps rejecting this login (HTTP 401 ×5) and it cannot be refreshed',
+      retryAt: new Date(Date.now() + 3600_000).toISOString(),
+    });
+    const fetcher = { fetchQuota: vi.fn(async () => grounded) };
+
+    expect(await fetchWithRefresh(makeConfig(), fetcher)).toBe(grounded);
+    expect(fetcher.fetchQuota).toHaveBeenCalledOnce();
+    expect(refreshMock.refreshAndPersist).not.toHaveBeenCalled();
+  });
+
+  it('one failed refresh does not cost the hour: the first refusal after the backoff retries it', async () => {
+    // The live failure (reviewed 2026-12-08): the cut-off to the hour of quiet
+    // sat on the 3rd refusal — the poll on which the refresh backoff ends —
+    // and the hour was reported as a throttle, which never triggers a
+    // refresh. So one unreachable moment of the token endpoint silenced a
+    // refreshable login for an hour.
+    const { claudeProvider, _resetCooldowns } = await import('../src/providers/claude.js');
+    _resetCooldowns();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const usage = {
+      five_hour: { utilization: 10, resets_at: '2026-12-08T15:00:00Z' },
+      seven_day: { utilization: 20, resets_at: '2026-12-13T00:00:00Z' },
+    };
+    const upstream = vi.fn(async (_url: string, init: RequestInit) => {
+      const auth = String((init.headers as Record<string, string>).Authorization);
+      if (auth.endsWith('login-1')) {
+        return new Response(JSON.stringify(String(_url).endsWith('/profile') ? { organization: { organization_type: 'claude_max' } } : usage), { status: 200 });
+      }
+      return new Response('{"error":"unauthorized"}', { status: 401, statusText: 'Unauthorized' });
+    });
+    vi.stubGlobal('fetch', upstream);
+    // its own id: the refresh backoff is remembered per channel, and an
+    // earlier case left one for claude-main
+    const config = { ...makeConfig(), id: 'claude-blip' };
+    config.credentials.tokenExpiresAt = String(Date.now() - 1000); // expired by its record
+
+    try {
+      // poll 1 (T+0): handed to the refresh path; the token endpoint is unreachable
+      refreshMock.refreshAndPersist.mockResolvedValueOnce(null);
+      expect((await fetchWithRefresh(config, claudeProvider)).status).toBe('auth_expired');
+      expect(refreshMock.refreshAndPersist).toHaveBeenCalledTimes(1);
+
+      // poll 2 (T+5): inside the backoff — handed over, no refresh
+      vi.setSystemTime(Date.now() + 5 * 60_000);
+      expect((await fetchWithRefresh(config, claudeProvider)).status).toBe('auth_expired');
+      expect(refreshMock.refreshAndPersist).toHaveBeenCalledTimes(1);
+
+      // poll 3 (T+11): the backoff is over; the refresh is retried and lands
+      vi.setSystemTime(Date.now() + 6 * 60_000);
+      refreshMock.refreshAndPersist.mockResolvedValueOnce({
+        accessToken: 'login-1',
+        refreshToken: 'rt-1',
+        expiresAt: Date.now() + 8 * 3600_000,
+      });
+      const result = await fetchWithRefresh(config, claudeProvider);
+      expect(result.status).toBe('ok');
+      expect(refreshMock.refreshAndPersist).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+      _resetCooldowns();
+    }
+  });
 });

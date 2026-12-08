@@ -187,23 +187,38 @@ export function createMcpServer(db: QuotaDB, hiddenWindows?: HiddenWindows): Mcp
         // reading while it is still recent enough to dispatch on, and say
         // so. Older than that it is excluded like any other stale channel.
         const throttled = poll?.lastStatus === 'rate_limited';
+        // The reading dates from the last SUCCESSFUL poll. Snapshot rows are
+        // change-only — their time is when the value last moved — so a channel
+        // sitting at the same figure all day looked ten hours stale the moment
+        // it was first throttled, and left the ranking on the spot. (Channels
+        // with no successful poll on record yet: the rows are all there is.)
         const readingAgeMs = throttled
-          ? Date.now() - Math.max(...windows.map((w) => new Date(w.timestamp).getTime()))
+          ? Date.now() -
+            (poll?.lastOkAt
+              ? Date.parse(poll.lastOkAt)
+              : Math.max(...windows.map((w) => new Date(w.timestamp).getTime())))
           : 0;
         if (!anchor) {
           reasons.push('no quota data yet (等待采集)');
-        } else if (throttled && readingAgeMs > THROTTLED_TRUST_MS) {
-          reasons.push(
-            `upstream rate limit; last reading ${describeAge(readingAgeMs)} old — excluded`,
-          );
-        } else if (!throttled && pollAgeMs > 10 * 60_000) {
+        } else if (pollAgeMs > 10 * 60_000) {
+          // For a throttled channel too: while the daemon lives it re-stamps
+          // every poll, wait or not — exempting the wait let a dead daemon
+          // keep vouching for its last reading for two hours.
           reasons.push(
             poll
               ? `daemon hasn't polled since ${poll.lastPollAt} — data untrustworthy`
               : 'never polled — daemon may be down',
           );
-        } else if (poll?.lastStatus === 'error') {
-          reasons.push(`last poll failed: ${poll.lastError ?? 'unknown'}`);
+        } else if (throttled && readingAgeMs > THROTTLED_TRUST_MS) {
+          reasons.push(
+            `upstream rate limit; last reading ${describeAge(readingAgeMs)} old — excluded`,
+          );
+        } else if (poll?.lastStatus === 'error' || poll?.lastStatus === 'auth_expired') {
+          reasons.push(
+            poll.lastStatus === 'auth_expired'
+              ? `login expired — sign in again (${poll.lastError ?? 'unknown'})`
+              : `last poll failed: ${poll.lastError ?? 'unknown'}`,
+          );
         } else {
           score = anchor.remainingPct;
           reasons.push(

@@ -126,12 +126,13 @@ function isAuthFailure(err: unknown): boolean {
  * says the network is down rather than that this channel's collection broke.
  * Wordings read off the binary against a local stand-in proxy (2026-11-27).
  */
+const EOF_WORDING = /\bEOF\b/i;
 const GO_NETWORK_ERRORS: Array<[RegExp, string]> = [
   [/connection reset by peer/i, 'ECONNRESET'],
   [/connection refused/i, 'ECONNREFUSED'],
   [/Client\.Timeout exceeded|context deadline exceeded|i\/o timeout/i, 'ETIMEDOUT'],
   [/no such host|server misbehaving/i, 'ENOTFOUND'],
-  [/\bEOF\b/i, 'ECONNRESET'],
+  [EOF_WORDING, 'ECONNRESET'],
 ];
 
 /**
@@ -139,14 +140,22 @@ const GO_NETWORK_ERRORS: Array<[RegExp, string]> = [
  * `… read: connection reset by peer (ECONNRESET)`. Null when stderr names
  * anything else — only the network wordings are echoed, other stderr can
  * carry account details.
+ *
+ * Every stderr line is checked, not just the first: the CLI may print a
+ * notice before the error. `EOF` is too common a word to trust off a request
+ * line, so that one only counts on a line that quotes the request.
  */
 function networkFailureMessage(stderr: string): string | null {
-  const firstLine = stderr.split('\n').map((s) => s.trim()).find(Boolean) ?? '';
-  for (const [pattern, code] of GO_NETWORK_ERRORS) {
-    if (!pattern.test(firstLine)) continue;
-    // Go quotes the request before the reason: `Get "https://…": <reason>`
-    const reason = firstLine.includes('": ') ? firstLine.slice(firstLine.lastIndexOf('": ') + 3) : '';
-    return `dreamina user_credit failed: network path broke${reason ? ` — ${reason.slice(0, 120)}` : ''} (${code})`;
+  const lines = stderr.split('\n').map((s) => s.trim()).filter(Boolean);
+  for (const line of lines) {
+    const quotesRequest = /\b(?:Get|Post|Put|Patch|Delete) "https?:\/\//.test(line);
+    for (const [pattern, code] of GO_NETWORK_ERRORS) {
+      if (!pattern.test(line)) continue;
+      if (pattern === EOF_WORDING && !quotesRequest) continue;
+      // Go quotes the request before the reason: `Get "https://…": <reason>`
+      const reason = line.includes('": ') ? line.slice(line.lastIndexOf('": ') + 3) : '';
+      return `dreamina user_credit failed: network path broke${reason ? ` — ${reason.slice(0, 120)}` : ''} (${code})`;
+    }
   }
   return null;
 }
@@ -189,6 +198,13 @@ export const dreaminaProvider: ProviderAdapter = {
           `dreamina user_credit timed out after ${TIMEOUT_MS}ms`,
         );
       }
+      // The network is asked about BEFORE the login keywords: a connection
+      // dropped during the CLI's own token refresh prints something like
+      // `refresh token failed: Post "https://…": connection reset by peer`,
+      // and the keyword scan alone would file that as a dead login — no
+      // early retry, and 采集失败 where every neighbour said the network was down.
+      const network = networkFailureMessage((err as { stderr?: string })?.stderr ?? '');
+      if (network) return quotaError('dreamina', config, 'error', network);
       if (isAuthFailure(err)) {
         return quotaError(
           'dreamina',
@@ -197,8 +213,6 @@ export const dreaminaProvider: ProviderAdapter = {
           `dreamina CLI auth failed: ${err instanceof Error ? err.message : String(err)}`,
         );
       }
-      const network = networkFailureMessage((err as { stderr?: string })?.stderr ?? '');
-      if (network) return quotaError('dreamina', config, 'error', network);
       return quotaError(
         'dreamina',
         config,

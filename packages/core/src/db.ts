@@ -24,6 +24,37 @@ export interface LatestSnapshot {
   timestamp: string;
 }
 
+/** How the last poll of a channel went. 'auth_expired' is the login, not the collection. */
+export type PollStatus = 'ok' | 'error' | 'rate_limited' | 'auth_expired';
+
+/** One channel's row of provider_poll_state. */
+export interface PollState {
+  /** when the last poll of any outcome finished */
+  lastPollAt: string;
+  lastStatus: PollStatus;
+  lastError: string | null;
+  /** Subscription tier as reported by the provider's own API, if it reports one. */
+  plan: string | null;
+  /** when the last SUCCESSFUL poll finished — the age of the reading on screen. */
+  lastOkAt: string | null;
+}
+
+/**
+ * The window names in a provider's live_windows record; null when none is
+ * recorded or it is unreadable, which must hide nothing.
+ */
+function liveWindowNames(value: unknown): Set<string> | null {
+  if (typeof value !== 'string') return null;
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return Array.isArray(parsed)
+      ? new Set(parsed.filter((n): n is string => typeof n === 'string'))
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 // ── Display ordering (shared: CLI status, dashboard TUI, daemon+web /quota) ──
 // Progress-bar usage windows come first, PAYG balance rows sink to the bottom.
 // Within a tier: PROVIDER_AUTH_META displayPriority (lower first), then name —
@@ -140,94 +171,122 @@ export class QuotaDB {
   }
 
   private migrate(): void {
-    const version = this.db.pragma("user_version", { simple: true }) as number;
+    // One write transaction for the whole ladder, the version read included.
+    // The daemon and the web server open the same file at the same moment (a
+    // reboot starts both), and check-then-ALTER across two processes raced:
+    // the second read the old version, found the column still missing, and
+    // died on a duplicate. IMMEDIATE takes the write lock up front, so the
+    // second opener waits, then reads the version the first one left.
+    this.db.transaction(() => {
+      const version = this.db.pragma("user_version", { simple: true }) as number;
 
-    if (version < 1) {
-      for (const sql of BASE_TABLES) this.db.exec(sql);
-      this.db.pragma("user_version = 1");
-    }
-
-    if (version < 2) {
-      this.migrateToV2();
-      this.db.pragma("user_version = 2");
-    }
-
-    if (version < 3) {
-      this.migrateToV3();
-      this.db.pragma("user_version = 3");
-    }
-
-    if (version < 4) {
-      // last-poll bookkeeping. quota_snapshots is change-only, so its
-      // timestamps say when a VALUE moved, not when the provider was last
-      // polled — clients need the latter for freshness/staleness calls.
-      this.db.exec(`CREATE TABLE IF NOT EXISTS provider_poll_state (
-        provider_id TEXT PRIMARY KEY,
-        last_poll_at TEXT NOT NULL,
-        last_status TEXT NOT NULL,
-        last_error TEXT
-      )`);
-      this.db.pragma("user_version = 4");
-    }
-
-    if (version < 5) {
-      // Token-usage ledger feature removed (estimates proved too inaccurate to
-      // be useful — cache-token extrapolation overstates burn). Drop its tables.
-      this.db.exec(`DROP TABLE IF EXISTS token_events`);
-      this.db.exec(`DROP TABLE IF EXISTS ingest_state`);
-      this.db.pragma("user_version = 5");
-    }
-
-    if (version < 6) {
-      // Alerting feature removed (rules + fire history + notifiers). Child
-      // first: alert_history references alert_rules and foreign_keys is ON.
-      this.db.exec(`DROP TABLE IF EXISTS alert_history`);
-      this.db.exec(`DROP TABLE IF EXISTS alert_rules`);
-      this.db.pragma("user_version = 6");
-    }
-
-    if (version < 7) {
-      // remaining_pct is derived (used/total) but persisted; over-limit PAYG
-      // rows written before the insert-time clamp can hold negatives. Repair
-      // them once — dedup compares only used/total/unit/reset_at, so a stale
-      // negative row would otherwise survive forever.
-      this.db.exec(`UPDATE quota_snapshots
-        SET remaining_pct = MIN(100, MAX(0, remaining_pct))
-        WHERE remaining_pct < 0 OR remaining_pct > 100`);
-      this.db.pragma("user_version = 7");
-    }
-
-    if (version < 8) {
-      // Subscription tier as reported by the provider's own API (Claude
-      // /api/oauth/profile, Codex usage plan_type). Stored per provider so
-      // the dashboard shows a live plan label instead of a hand-typed name.
-      // Column-existence guard: an ALTER is not idempotent — a crash between
-      // the ALTER and the version bump would otherwise fail every boot with
-      // "duplicate column name".
-      const pollCols = this.db
-        .prepare(`PRAGMA table_info(provider_poll_state)`)
-        .all() as Array<{ name: string }>;
-      if (!pollCols.some((c) => c.name === "plan")) {
-        this.db.exec(`ALTER TABLE provider_poll_state ADD COLUMN plan TEXT`);
+      if (version < 1) {
+        for (const sql of BASE_TABLES) this.db.exec(sql);
+        this.db.pragma("user_version = 1");
       }
-      this.db.pragma("user_version = 8");
-    }
 
-    if (version < 9) {
-      // Which windows the provider's latest successful poll carried (JSON
-      // array) — the display set. Until this existed a window the upstream
-      // retired stayed on every surface for the day MISSING_WINDOW_TTL waits
-      // before pruning its history: Codex Plus → Pro left a dead 5-hour
-      // window showing "100% used" for 24 hours (2026-12-07). Same
-      // column-existence guard as v8 — an ALTER is not idempotent.
-      const pollCols = this.db
-        .prepare(`PRAGMA table_info(provider_poll_state)`)
-        .all() as Array<{ name: string }>;
-      if (!pollCols.some((c) => c.name === "live_windows")) {
-        this.db.exec(`ALTER TABLE provider_poll_state ADD COLUMN live_windows TEXT`);
+      if (version < 2) {
+        this.migrateToV2();
+        this.db.pragma("user_version = 2");
       }
-      this.db.pragma("user_version = 9");
-    }
+
+      if (version < 3) {
+        this.migrateToV3();
+        this.db.pragma("user_version = 3");
+      }
+
+      if (version < 4) {
+        // last-poll bookkeeping. quota_snapshots is change-only, so its
+        // timestamps say when a VALUE moved, not when the provider was last
+        // polled — clients need the latter for freshness/staleness calls.
+        this.db.exec(`CREATE TABLE IF NOT EXISTS provider_poll_state (
+          provider_id TEXT PRIMARY KEY,
+          last_poll_at TEXT NOT NULL,
+          last_status TEXT NOT NULL,
+          last_error TEXT
+        )`);
+        this.db.pragma("user_version = 4");
+      }
+
+      if (version < 5) {
+        // Token-usage ledger feature removed (estimates proved too inaccurate to
+        // be useful — cache-token extrapolation overstates burn). Drop its tables.
+        this.db.exec(`DROP TABLE IF EXISTS token_events`);
+        this.db.exec(`DROP TABLE IF EXISTS ingest_state`);
+        this.db.pragma("user_version = 5");
+      }
+
+      if (version < 6) {
+        // Alerting feature removed (rules + fire history + notifiers). Child
+        // first: alert_history references alert_rules and foreign_keys is ON.
+        this.db.exec(`DROP TABLE IF EXISTS alert_history`);
+        this.db.exec(`DROP TABLE IF EXISTS alert_rules`);
+        this.db.pragma("user_version = 6");
+      }
+
+      if (version < 7) {
+        // remaining_pct is derived (used/total) but persisted; over-limit PAYG
+        // rows written before the insert-time clamp can hold negatives. Repair
+        // them once — dedup compares only used/total/unit/reset_at, so a stale
+        // negative row would otherwise survive forever.
+        this.db.exec(`UPDATE quota_snapshots
+          SET remaining_pct = MIN(100, MAX(0, remaining_pct))
+          WHERE remaining_pct < 0 OR remaining_pct > 100`);
+        this.db.pragma("user_version = 7");
+      }
+
+      if (version < 8) {
+        // Subscription tier as reported by the provider's own API (Claude
+        // /api/oauth/profile, Codex usage plan_type). Stored per provider so
+        // the dashboard shows a live plan label instead of a hand-typed name.
+        // Column-existence guard: an ALTER is not idempotent — a crash between
+        // the ALTER and the version bump would otherwise fail every boot with
+        // "duplicate column name".
+        const pollCols = this.db
+          .prepare(`PRAGMA table_info(provider_poll_state)`)
+          .all() as Array<{ name: string }>;
+        if (!pollCols.some((c) => c.name === "plan")) {
+          this.db.exec(`ALTER TABLE provider_poll_state ADD COLUMN plan TEXT`);
+        }
+        this.db.pragma("user_version = 8");
+      }
+
+      if (version < 9) {
+        // Which windows the provider's latest successful poll carried (JSON
+        // array) — the display set. Until this existed a window the upstream
+        // retired stayed on every surface for the day MISSING_WINDOW_TTL waits
+        // before pruning its history: Codex Plus → Pro left a dead 5-hour
+        // window showing "100% used" for 24 hours (2026-12-07). Same
+        // column-existence guard as v8 — an ALTER is not idempotent.
+        const pollCols = this.db
+          .prepare(`PRAGMA table_info(provider_poll_state)`)
+          .all() as Array<{ name: string }>;
+        if (!pollCols.some((c) => c.name === "live_windows")) {
+          this.db.exec(`ALTER TABLE provider_poll_state ADD COLUMN live_windows TEXT`);
+        }
+        this.db.pragma("user_version = 9");
+      }
+
+      if (version < 10) {
+        // When the channel last polled SUCCESSFULLY. last_poll_at moves on
+        // every attempt, throttled ones included, so it cannot date a
+        // reading, and the dispatcher fell back to the newest snapshot row —
+        // which, writes being change-only, is when the VALUE last moved. A
+        // channel sitting at 100% for ten hours and throttled once read as
+        // ten hours stale and left the ranking on the spot.
+        const pollCols = this.db
+          .prepare(`PRAGMA table_info(provider_poll_state)`)
+          .all() as Array<{ name: string }>;
+        if (!pollCols.some((c) => c.name === "last_ok_at")) {
+          this.db.exec(`ALTER TABLE provider_poll_state ADD COLUMN last_ok_at TEXT`);
+        }
+        // a channel that is ok right now was last ok at its last poll
+        this.db.exec(`UPDATE provider_poll_state
+          SET last_ok_at = last_poll_at
+          WHERE last_status = 'ok' AND last_ok_at IS NULL`);
+        this.db.pragma("user_version = 10");
+      }
+    }).immediate();
   }
 
   /** v3: token-usage ledger fed by CLI session logs (token monitoring). */
@@ -482,25 +541,29 @@ export class QuotaDB {
    * leave the previous plan untouched.
    */
   /** 'rate_limited' is a wait, not a failure: the upstream is throttling the
-   *  account, the last reading stands, `error` says when we ask again. */
+   *  account, the last reading stands, `error` says when we ask again.
+   *  'auth_expired' is the login: the channel is fine, signing in again is
+   *  the fix — kept apart from 'error' so a surface can say so. */
   recordPoll(
     providerId: string,
-    status: 'ok' | 'error' | 'rate_limited',
+    status: PollStatus,
     error?: string,
     plan?: string | null,
   ): void {
-    if (status === 'ok') {
+    if (status === "ok") {
+      const now = new Date().toISOString();
       this.db
         .prepare(
-          `INSERT INTO provider_poll_state (provider_id, last_poll_at, last_status, last_error, plan)
-           VALUES (?, ?, ?, NULL, ?)
+          `INSERT INTO provider_poll_state (provider_id, last_poll_at, last_status, last_error, plan, last_ok_at)
+           VALUES (?, ?, ?, NULL, ?, ?)
            ON CONFLICT(provider_id) DO UPDATE SET
              last_poll_at = excluded.last_poll_at,
              last_status = excluded.last_status,
              last_error = NULL,
-             plan = excluded.plan`,
+             plan = excluded.plan,
+             last_ok_at = excluded.last_ok_at`,
         )
-        .run(providerId, new Date().toISOString(), status, plan ?? null);
+        .run(providerId, now, status, plan ?? null, now);
       return;
     }
     this.db
@@ -515,11 +578,11 @@ export class QuotaDB {
       .run(providerId, new Date().toISOString(), status, error ?? null);
   }
 
-  getPollState(providerId: string): { lastPollAt: string; lastStatus: string; lastError: string | null; plan: string | null } | null {
+  getPollState(providerId: string): PollState | null {
     const row = this.db
-      .prepare(`SELECT last_poll_at AS lastPollAt, last_status AS lastStatus, last_error AS lastError, plan
+      .prepare(`SELECT last_poll_at AS lastPollAt, last_status AS lastStatus, last_error AS lastError, plan, last_ok_at AS lastOkAt
                 FROM provider_poll_state WHERE provider_id = ?`)
-      .get(providerId) as { lastPollAt: string; lastStatus: string; lastError: string | null; plan: string | null } | undefined;
+      .get(providerId) as PollState | undefined;
     return row ?? null;
   }
 
@@ -533,30 +596,11 @@ export class QuotaDB {
   setLiveWindows(providerId: string, windowNames: string[]): void {
     this.db
       .prepare(
-        `INSERT INTO provider_poll_state (provider_id, last_poll_at, last_status, live_windows)
-         VALUES (?, ?, 'ok', ?)
+        `INSERT INTO provider_poll_state (provider_id, last_poll_at, last_status, live_windows, last_ok_at)
+         VALUES (?, ?, 'ok', ?, ?)
          ON CONFLICT(provider_id) DO UPDATE SET live_windows = excluded.live_windows`,
       )
-      .run(providerId, new Date().toISOString(), JSON.stringify(windowNames));
-  }
-
-  /** Per provider, the windows its latest successful poll carried. Providers without one recorded are absent. */
-  private liveWindows(): Map<string, Set<string>> {
-    const rows = this.db
-      .prepare(`SELECT provider_id, live_windows FROM provider_poll_state WHERE live_windows IS NOT NULL`)
-      .all() as Array<{ provider_id: string; live_windows: string }>;
-    const out = new Map<string, Set<string>>();
-    for (const r of rows) {
-      try {
-        const parsed: unknown = JSON.parse(r.live_windows);
-        if (Array.isArray(parsed)) {
-          out.set(r.provider_id, new Set(parsed.filter((n): n is string => typeof n === 'string')));
-        }
-      } catch {
-        /* unreadable — counts as never recorded, so nothing is hidden by it */
-      }
-    }
-    return out;
+      .run(providerId, new Date().toISOString(), JSON.stringify(windowNames), new Date().toISOString());
   }
 
   getSnapshots(providerId: string, windowName: string, since: string): UsageSnapshot[] {
@@ -596,11 +640,17 @@ export class QuotaDB {
     providerId?: string,
     opts: { includeMissing?: boolean } = {},
   ): LatestSnapshot[] {
+    // One statement, so the rows and the live-window record are read from the
+    // same snapshot of the database: as two queries, a poll committing in
+    // between showed a channel's new window set against its old rows — a
+    // channel with none in common came back empty for one read.
     const sql = `
       SELECT s.provider_id, p.display_name, p.provider as provider_type,
-             s.window_name, s.window_kind, s.used, s.total, s.unit, s.remaining_pct, s.reset_at, s.timestamp
+             s.window_name, s.window_kind, s.used, s.total, s.unit, s.remaining_pct, s.reset_at, s.timestamp,
+             ps.live_windows
       FROM quota_snapshots s
       JOIN providers p ON s.provider_id = p.id
+      LEFT JOIN provider_poll_state ps ON ps.provider_id = s.provider_id
       WHERE s.id IN (
         SELECT MAX(id) FROM quota_snapshots
         ${providerId ? 'WHERE provider_id = ?' : ''}
@@ -610,12 +660,12 @@ export class QuotaDB {
     `;
     const params: unknown[] = providerId ? [providerId] : [];
     const rows = this.db.prepare(sql).all(...params) as Record<string, unknown>[];
-    const live = opts.includeMissing ? null : this.liveWindows();
     return sortSnapshotsForDisplay(
       rows
         .filter((r) => {
-          const carried = live?.get(r.provider_id as string);
-          return carried === undefined || carried.has(r.window_name as string);
+          if (opts.includeMissing) return true;
+          const carried = liveWindowNames(r.live_windows);
+          return carried === null || carried.has(r.window_name as string);
         })
         .map((r) => ({
           providerId: r.provider_id as string,

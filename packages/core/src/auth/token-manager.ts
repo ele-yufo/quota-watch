@@ -88,6 +88,11 @@ export async function fetchWithRefresh(
       let quota = await fetcher.fetchQuota(resolved);
 
       if (quota.status === "auth_expired") {
+        // An adapter that grounded this login until a given time (Claude after
+        // repeated refusals) means it for the token endpoint too: refreshing
+        // is part of the asking. A new login is picked up by the credential
+        // reader regardless and ends that ground.
+        if (quota.retryAt && Date.now() < Date.parse(quota.retryAt)) return quota;
         const lastFail = refreshFailedAt.get(config.id);
         if (lastFail !== undefined && Date.now() - lastFail < REFRESH_FAIL_BACKOFF_MS) {
           // Surface as-is; the provider shows its auth error without the

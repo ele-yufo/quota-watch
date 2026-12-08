@@ -139,7 +139,10 @@ async function main(): Promise<void> {
       const lastLogged = new Map<string, number>();
       return (providerId: string, err: unknown) => {
         const msg = err instanceof Error ? err.message : String(err);
-        db.recordPoll(providerId, 'error', msg);
+        // A dead login is kept apart from a broken poll: the channel itself
+        // is fine, and "sign in again" is the only thing there is to do.
+        const status = (err as { status?: unknown } | null)?.status === 'auth_expired' ? 'auth_expired' : 'error';
+        db.recordPoll(providerId, status, msg);
         const now = Date.now();
         if (now - (lastLogged.get(providerId) ?? 0) < 300_000) return;
         lastLogged.set(providerId, now);

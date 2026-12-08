@@ -26,29 +26,42 @@ vi.mock('node:os', async (importOriginal) => ({
 
 const { refreshAndPersist } = await import('../src/auth/refresh.js');
 
-/** Script the keychain: which entries exist and what they hold. */
-function keychain(entries: { byUser?: string; byService?: string }) {
-  const writes: string[][] = [];
+interface ScriptedKeychain {
+  byUser?: string;
+  byService?: string;
+  /** a newer Claude Code keeps the login under a hash-suffixed service name */
+  suffixed?: { name: string; byUser?: string; byService?: string };
+}
+
+/** Script the keychain: which entries exist and what they hold. Returns the writes, with every lookup attached. */
+function keychain(entries: ScriptedKeychain) {
+  const writes = [] as string[][] & { lookups: string[][] };
+  writes.lookups = [];
   securityMock.execFileSync.mockImplementation((file: string, args: string[]) => {
     if (file !== 'security') throw new Error('unexpected binary');
     const [verb, ...rest] = args;
-    if (verb === 'dump-keychain') return '';
+    if (verb === 'dump-keychain') {
+      return entries.suffixed ? `class: "genp"\n    "svce"<blob>="${entries.suffixed.name}"\n` : '';
+    }
     if (verb === 'add-generic-password') {
       writes.push(args);
       return '';
     }
     if (verb !== 'find-generic-password') throw new Error('unexpected verb');
+    writes.lookups.push(args);
     const account = rest.includes('-a') ? rest[rest.indexOf('-a') + 1] : undefined;
     const service = rest[rest.indexOf('-s') + 1];
-    if (service !== SERVICE) throw new Error('could not be found');
+    const holder =
+      service === SERVICE ? entries : service === entries.suffixed?.name ? entries.suffixed : undefined;
+    if (!holder) throw new Error('could not be found');
     if (account !== undefined) {
       // asking without -w prints the entry's attributes; "acct" names the account
       if (!rest.includes('-w')) return `"acct"<blob>="${account}"\n`;
-      if (account === 'yufo' && entries.byUser !== undefined) return entries.byUser;
+      if (account === 'yufo' && holder.byUser !== undefined) return holder.byUser;
       throw new Error('could not be found');
     }
     if (!rest.includes('-w')) return '"acct"<blob>="legacy-account"\n';
-    if (entries.byService !== undefined) return entries.byService;
+    if (holder.byService !== undefined) return holder.byService;
     throw new Error('could not be found');
   });
   return writes;
@@ -116,6 +129,64 @@ describe('refreshAndPersist("claude") — keychain-only login', () => {
     vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 400 })));
 
     expect(await refreshAndPersist('claude')).toBeNull();
+    expect(writes).toHaveLength(0);
+  });
+
+  // ── Where the tokens are written back ───────────────────────────────
+  //
+  // The read knew how to find a login kept under a hash-suffixed service
+  // name, but handed back neither that name nor the account — and the
+  // write-back went to the plain service name. Claude Code's own item kept
+  // its refresh token, already rotated and dead, and a second item was
+  // created or clobbered under the plain name.
+
+  const SUFFIXED = 'Claude Code-credentials-9f3a1c';
+  const ROTATED = { access_token: 'at-1', refresh_token: 'rt-1', expires_in: 3600 };
+
+  it('a login kept under a hash-suffixed service name is written back there, not to the plain name', async () => {
+    const writes = keychain({ byService: DECOY, suffixed: { name: SUFFIXED, byUser: REAL } });
+    vi.stubGlobal('fetch', tokenEndpointAnswers(ROTATED));
+
+    expect((await refreshAndPersist('claude'))?.accessToken).toBe('at-1');
+    expect(writes).toHaveLength(1);
+    expect(writes[0]).toEqual(expect.arrayContaining(['add-generic-password', '-U', '-s', SUFFIXED, '-a', 'yufo']));
+    expect(writes[0]).not.toContain(SERVICE);
+    expect(writes[0]!.at(-1)).toContain('"refreshToken":"rt-1"');
+  });
+
+  it('a suffixed service is asked by account first, so a decoy under it cannot shadow the login', async () => {
+    const writes = keychain({ suffixed: { name: SUFFIXED, byUser: REAL, byService: DECOY } });
+    vi.stubGlobal('fetch', tokenEndpointAnswers(ROTATED));
+
+    expect((await refreshAndPersist('claude'))?.accessToken).toBe('at-1');
+    expect(writes[0]).toEqual(expect.arrayContaining(['-s', SUFFIXED, '-a', 'yufo']));
+  });
+
+  it('the slow keychain dump is only taken when the plain name comes up empty', async () => {
+    keychain({ byUser: REAL, byService: DECOY });
+    vi.stubGlobal('fetch', tokenEndpointAnswers(ROTATED));
+
+    await refreshAndPersist('claude');
+    expect(securityMock.execFileSync.mock.calls.some(([, args]) => args[0] === 'dump-keychain')).toBe(false);
+  });
+
+  it('an item rotated by someone else mid-flight is left alone — their state is the newer one', async () => {
+    const entries: ScriptedKeychain = { byUser: REAL, byService: DECOY };
+    const writes = keychain(entries);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        // the official CLI refreshed while our exchange was in flight
+        entries.byUser = JSON.stringify({
+          claudeAiOauth: { accessToken: 'at-cli', refreshToken: 'rt-cli', expiresAt: 2 },
+          mcpOAuth: {},
+        });
+        return { ok: true, json: async () => ROTATED };
+      }),
+    );
+
+    // our tokens are still good for this poll; the item is not touched
+    expect((await refreshAndPersist('claude'))?.refreshToken).toBe('rt-1');
     expect(writes).toHaveLength(0);
   });
 });

@@ -3,6 +3,7 @@ import {
   extractArgument,
   extractEnvValue,
   isConnectAuthRefusal,
+  isConnectErrorEnvelope,
   parseProcessList,
   parseListenPorts,
   parseUserStatus,
@@ -132,6 +133,32 @@ describe('isConnectAuthRefusal', () => {
     expect(isConnectAuthRefusal(401, 'unauthorized')).toBe(false);
     expect(isConnectAuthRefusal(404, { code: 'unauthenticated' })).toBe(false);
     expect(isConnectAuthRefusal(200, { code: 'unauthenticated' })).toBe(false);
+  });
+});
+
+describe('isConnectErrorEnvelope', () => {
+  it('recognizes the service answering with an error of its own', () => {
+    // live 2026-11-25: signed out, the quota RPC answers 500 in Connect's envelope
+    expect(
+      isConnectErrorEnvelope(500, {
+        code: 'internal',
+        message: 'You are not logged into Antigravity (error ID: 3f2a)',
+      }),
+    ).toBe(true);
+    expect(
+      isConnectErrorEnvelope(401, { code: 'unauthenticated', message: 'unauthenticated: missing CSRF token' }),
+    ).toBe(true);
+  });
+
+  it('takes neither the other local service, a retired RPC, nor a non-error reply', () => {
+    // live 2026-12-08: the IDE\'s other local service answers 401 with a body
+    // that is not JSON at all
+    expect(isConnectErrorEnvelope(401, null)).toBe(false);
+    expect(isConnectErrorEnvelope(401, 'Unauthorized')).toBe(false);
+    expect(isConnectErrorEnvelope(404, { code: 'unimplemented', message: 'GetUnleashData' })).toBe(false);
+    expect(isConnectErrorEnvelope(404, { code: 'not_found', message: 'no such method' })).toBe(false);
+    expect(isConnectErrorEnvelope(200, { code: 'internal', message: 'x' })).toBe(false);
+    expect(isConnectErrorEnvelope(500, { code: 'internal' })).toBe(false);
   });
 });
 

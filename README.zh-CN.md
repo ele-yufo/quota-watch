@@ -145,6 +145,10 @@ daemon 是中枢:轮询各家、把快照存进 SQLite、对外提供一个 HTTP
 限制(Codex 从 Plus 升回 Pro 后 5 小时窗口消失)、上游改名——在那一次采集后就从所有界面消失,
 不会停在旧读数上;它的历史保留一天,以备它回来。
 
+渠道的采集状态分四种:`ok`;`rate_limited`,上游限流,沿用上一次读数;`auth_expired`,登录失效——
+仪表盘提示重新登录,`recommend_channel` 不再推荐该渠道;`error`。`poll.lastOkAt` 是当前读数
+最近一次被确认的时间。
+
 ## 配置
 
 `~/.quota-watch/config.json`(按需创建):

@@ -220,6 +220,36 @@ describe('dreaminaProvider', () => {
     expect(isNetworkFailure(result.error)).toBe(false);
   });
 
+  it('a connection dropped during the CLI’s own token refresh is the network, not a dead login', async () => {
+    // The keyword scan for logins would match `token` here; the network
+    // wording is specific and is asked about first.
+    mockCliFail(
+      Object.assign(new Error('Command failed: dreamina user_credit'), {
+        stderr:
+          'refresh token failed: Post "https://jimeng.jianying.com/oauth/token": read tcp 10.0.0.2:1->10.0.0.3:443: read: connection reset by peer',
+        killed: false,
+      }),
+    );
+
+    const result = await dreaminaProvider.fetchQuota(makeConfig());
+    expect(result.status).toBe('error');
+    expect(result.error).toMatch(/network path broke — .*connection reset by peer \(ECONNRESET\)$/);
+  });
+
+  it('a notice printed before the error does not hide it; a stray “EOF” alone proves nothing', async () => {
+    const stderrOf = (lines: string[]) =>
+      Object.assign(new Error('Command failed: dreamina user_credit'), { stderr: lines.join('\n'), killed: false });
+
+    mockCliFail(stderrOf(['warn: config file not found, using defaults', 'do request: Get "https://jimeng.jianying.com/dreamina/cli/v1/dreamina_cli_user_info": EOF']));
+    expect((await dreaminaProvider.fetchQuota(makeConfig())).error).toMatch(/network path broke — EOF \(ECONNRESET\)$/);
+
+    // the word on a line that quotes no request is left to the login check
+    mockCliFail(stderrOf(['token cache unreadable: unexpected EOF; please login again']));
+    const result = await dreaminaProvider.fetchQuota(makeConfig());
+    expect(result.status).toBe('auth_expired');
+    expect(isNetworkFailure(result.error ?? '')).toBe(false);
+  });
+
   it('classifies by process end, not leftover stderr: killed + login text stays a timeout', async () => {
     // A hang after printing a login diagnostic is a timeout — the stderr
     // keywords must not flip it to auth_expired.

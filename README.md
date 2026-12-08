@@ -169,6 +169,11 @@ stops sending — a plan change that removes a limit (Codex Plus → Pro retires
 5-hour window), a rename — leaves every surface with that poll instead of sitting at
 its last reading; its history is kept for a day in case it comes back.
 
+A channel's poll state says which of four things happened last: `ok`; `rate_limited`,
+the upstream is throttling and the last reading stands; `auth_expired`, the login is
+dead — the dashboard says to sign in again and `recommend_channel` drops the channel;
+or `error`. `poll.lastOkAt` is when the reading on screen was last confirmed.
+
 ## Configuration
 
 `~/.quota-watch/config.json` (created on demand):

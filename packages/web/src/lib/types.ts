@@ -52,10 +52,13 @@ export interface LatestSnapshot {
 /** Live poll health, attached per provider by /api/quota. */
 export interface PollState {
   lastPollAt: string;
+  /** 'ok' | 'error' | 'rate_limited' | 'auth_expired' — the last is the login, not the collection. */
   lastStatus: string;
   lastError: string | null;
   /** Subscription tier as reported by the provider's own API, if it reports one. */
   plan?: string | null;
+  /** When the last successful poll finished — the age of the reading on screen. */
+  lastOkAt?: string | null;
   /** The failed poll died on the network path (proxy, DNS, route), not on the upstream. */
   network?: boolean;
 }

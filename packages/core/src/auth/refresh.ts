@@ -21,6 +21,7 @@ import { execFileSync } from "node:child_process";
 import {
   claudeKeychainServiceNames,
   grokTokensPath,
+  invalidateClaudeKeychainCache,
 } from "./credential-source.js";
 
 /** Refresh HTTP timeout — a hung token endpoint must not wedge the poll loop. */
@@ -199,73 +200,96 @@ async function refreshWithSpec(
 
 const KEYCHAIN_SERVICE = "Claude Code-credentials";
 
-function keychainRead(): { raw: string; account: string } | null {
-  if (platform() !== "darwin") return null;
-  const security = (args: string[]) =>
-    execFileSync("security", ["find-generic-password", ...args], {
+interface KeychainEntry {
+  raw: string;
+  service: string;
+  /** The item's account attribute; '' when it has none or it could not be read. */
+  account: string;
+  /** The lookup that names exactly this item (service, plus the account when one is known). */
+  args: string[];
+}
+
+function keychainSecret(args: string[]): string {
+  return execFileSync("security", ["find-generic-password", ...args, "-w"], {
+    encoding: "utf-8",
+    timeout: 5000,
+    stdio: ["ignore", "pipe", "pipe"],
+  }).trim();
+}
+
+/** The item's account attribute as `security` prints it without `-w`. */
+function keychainAccount(args: string[]): string {
+  try {
+    const attrs = execFileSync("security", ["find-generic-password", ...args], {
       encoding: "utf-8",
       timeout: 5000,
       stdio: ["ignore", "pipe", "pipe"],
     });
-  const accountOf = (attrs: string): string =>
-    attrs.match(/^\s*"acct"<blob>="(.*)"\s*$/m)?.[1] ?? "";
-  // Only an entry that holds a refresh token can be refreshed.
-  const secretWithRefreshToken = (args: string[]): string | null => {
-    try {
-      const raw = security([...args, "-w"]).trim();
-      const parsed = JSON.parse(raw) as Record<string, unknown>;
-      const oauth = (parsed.claudeAiOauth ?? parsed) as { refreshToken?: unknown };
-      return typeof oauth.refreshToken === "string" && oauth.refreshToken ? raw : null;
-    } catch {
-      return null; // entry missing or unreadable
-    }
-  };
-
-  // Same order as the credential reader (credential-source.ts): the entry
-  // Claude Code writes (account = local username) first, then the account-less
-  // legacy name, then hash-suffixed variants. This used to ask by service
-  // name alone — which also matches a decoy entry holding only MCP plugin
-  // state — so on such machines no refresh token was ever found and
-  // proactive refresh silently never ran (live 2026-11: Claude red with HTTP
-  // 401 until Claude Code itself happened to refresh).
-  const username = userInfo().username;
-  const probes: Array<{ args: string[]; account: string }> = [
-    { args: ["-a", username, "-s", KEYCHAIN_SERVICE], account: username },
-    { args: ["-s", KEYCHAIN_SERVICE], account: "" },
-  ];
-  for (const { args, account } of probes) {
-    const raw = secretWithRefreshToken(args);
-    if (raw === null) continue;
-    let resolvedAccount = account;
-    if (!resolvedAccount) {
-      try {
-        resolvedAccount = accountOf(security(args));
-      } catch {
-        resolvedAccount = "";
-      }
-    }
-    return { raw, account: resolvedAccount };
+    return attrs.match(/^\s*"acct"<blob>="(.*)"\s*$/m)?.[1] ?? "";
+  } catch {
+    return "";
   }
-  // dump-keychain is slow — only worth it when both entries above failed
-  for (const service of claudeKeychainServiceNames().slice(1)) {
-    const raw = secretWithRefreshToken(["-s", service]);
-    if (raw === null) continue;
-    let account = "";
-    try {
-      account = accountOf(security(["-s", service]));
-    } catch {
-      account = "";
+}
+
+/** The item named by `args`, when it holds a refresh token — only such an item can be refreshed. */
+function entryWithRefreshToken(service: string, args: string[], account: string): KeychainEntry | null {
+  try {
+    const raw = keychainSecret(args);
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const oauth = (parsed.claudeAiOauth ?? parsed) as { refreshToken?: unknown };
+    if (typeof oauth.refreshToken !== "string" || !oauth.refreshToken) return null;
+    return { raw, service, account, args };
+  } catch {
+    return null; // entry missing or unreadable
+  }
+}
+
+/**
+ * The Keychain item holding Claude Code's refresh token, wherever this
+ * machine keeps it. It comes back with its own service name and account: the
+ * refreshed tokens MUST go back to the same item. This used to return neither
+ * and the write-back went to the plain service name — so a login kept under
+ * a hash-suffixed one (newer Claude Code) kept its now-rotated, invalid
+ * refresh token while a second item was created or clobbered elsewhere:
+ * Claude Code's own next refresh failed, and the two tools read different
+ * logins from then on.
+ *
+ * Same order as the credential reader (credential-source.ts): the item
+ * Claude Code writes (account = local username) first, then the account-less
+ * legacy name, then hash-suffixed variants — each asked by account before
+ * account-less, because several items can share a service name and a decoy
+ * without claudeAiOauth must not shadow the real one. Asking by service name
+ * alone was how proactive refresh silently never ran on such machines (live
+ * 2026-11: Claude red with HTTP 401 until Claude Code itself happened to
+ * refresh).
+ */
+function keychainRead(): KeychainEntry | null {
+  if (platform() !== "darwin") return null;
+  const username = userInfo().username;
+  const find = (service: string): KeychainEntry | null => {
+    for (const extra of [["-a", username], []] as string[][]) {
+      const args = [...extra, "-s", service];
+      const knownAccount = extra.length > 0 ? username : "";
+      const entry = entryWithRefreshToken(service, args, knownAccount);
+      if (entry) return knownAccount ? entry : { ...entry, account: keychainAccount(args) };
     }
-    return { raw, account };
+    return null;
+  };
+  const plain = find(KEYCHAIN_SERVICE);
+  if (plain) return plain;
+  // dump-keychain is slow — only worth it once the plain name came up empty
+  for (const service of claudeKeychainServiceNames().slice(1)) {
+    const suffixed = find(service);
+    if (suffixed) return suffixed;
   }
   return null;
 }
 
-function keychainWrite(account: string, json: string): boolean {
+function keychainWrite(entry: KeychainEntry, json: string): boolean {
   try {
     execFileSync(
       "security",
-      ["add-generic-password", "-U", "-s", KEYCHAIN_SERVICE, "-a", account, "-w", json],
+      ["add-generic-password", "-U", "-s", entry.service, "-a", entry.account, "-w", json],
       { timeout: 5000, stdio: ["ignore", "ignore", "ignore"] },
     );
     return true;
@@ -282,7 +306,7 @@ export async function refreshAndPersist(providerSlug: string): Promise<Refreshed
   if (!filePath) return null;
 
   let raw: Record<string, unknown> | null = null;
-  let fromKeychain = false;
+  let keychainSource: KeychainEntry | null = null;
   let rt: string | undefined;
   try {
     raw = JSON.parse(readFileSync(filePath, "utf-8")) as Record<string, unknown>;
@@ -302,7 +326,7 @@ export async function refreshAndPersist(providerSlug: string): Promise<Refreshed
         if (krt) {
           raw = parsed;
           rt = krt;
-          fromKeychain = true;
+          keychainSource = kc;
         }
       } catch {
         /* keychain blob unparseable — give up below */
@@ -314,19 +338,25 @@ export async function refreshAndPersist(providerSlug: string): Promise<Refreshed
   const refreshed = await refreshWithSpec(spec, rt);
   if (!refreshed) return refreshed;
 
-  if (fromKeychain) {
-    // CAS against the Keychain blob: if someone else rotated it mid-flight,
-    // their state is newer — keep it, use our tokens in-memory only. Without
-    // the item's account attribute a targeted -U is impossible — skip the
-    // write rather than create a second item while the ORIGINAL keeps the
-    // now-invalidated refresh token.
-    const kc = keychainRead();
-    if (kc && kc.account) {
+  if (keychainSource) {
+    // CAS against the SAME Keychain item: if someone else rotated it
+    // mid-flight, their state is newer — keep it, use our tokens in-memory
+    // only. Without the item's account attribute a targeted -U is impossible —
+    // skip the write rather than create a second item while the ORIGINAL
+    // keeps the now-invalidated refresh token.
+    const now = entryWithRefreshToken(keychainSource.service, keychainSource.args, keychainSource.account);
+    if (now && now.account) {
       try {
-        const now = JSON.parse(kc.raw) as Record<string, unknown>;
-        if (spec.readRefreshToken(now) === rt) {
-          spec.writeTokens(now, refreshed);
-          if (keychainWrite(kc.account, JSON.stringify(now))) return refreshed;
+        const parsed = JSON.parse(now.raw) as Record<string, unknown>;
+        if (spec.readRefreshToken(parsed) === rt) {
+          spec.writeTokens(parsed, refreshed);
+          if (keychainWrite(now, JSON.stringify(parsed))) {
+            // The credential reader caches a keychain read for a minute:
+            // left standing, the next poll would pick up the token that was
+            // just replaced, take a 401 for it, and start a refresh all over.
+            invalidateClaudeKeychainCache();
+            return refreshed;
+          }
         }
       } catch {
         /* fall through — in-memory tokens still valid */

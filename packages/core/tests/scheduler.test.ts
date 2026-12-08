@@ -900,4 +900,114 @@ describe('QuotaScheduler', () => {
     await vi.advanceTimersByTimeAsync(10_001);
     expect(fetchSpy).toHaveBeenCalledTimes(1);
   });
+
+  it('an answer from the upstream cancels a pending retry', async () => {
+    // The retry existed to learn whether the network was back; an auth
+    // refusal is that answer. Firing anyway would be one more request — for a
+    // floored channel, one that bypasses the floor.
+    const deadLogin: ProviderQuota = {
+      ...errorEnvelope('Anthropic keeps rejecting this login (HTTP 401)'),
+      status: 'auth_expired',
+    };
+    const { adapter, fetchSpy } = scriptedAdapter([errorEnvelope(NET_ERROR), deadLogin, makeQuota(50)]);
+    const scheduler = new QuotaScheduler({
+      registry: makeMockRegistry(adapter),
+      db: makeMockDb([makeProviderConfig()]),
+      baseIntervalMs: 60_000,
+    });
+    scheduler.start();
+
+    await scheduler.pollNow(); // network failure → retry pending
+    await scheduler.pollNow(); // forced again: the upstream answers
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(10_001);
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+
+    scheduler.stop();
+  });
+
+  it('the poll status rides along on the error, so a dead login can be told apart', async () => {
+    const seen: unknown[] = [];
+    const { adapter } = scriptedAdapter([
+      { ...errorEnvelope('Anthropic keeps rejecting this login (HTTP 401)'), status: 'auth_expired' },
+    ]);
+    const scheduler = new QuotaScheduler({
+      registry: makeMockRegistry(adapter),
+      db: makeMockDb([makeProviderConfig()]),
+      onPollError: (_id, err) => seen.push(err),
+    });
+    scheduler.start();
+
+    await scheduler.pollNow();
+    expect(seen[0]).toMatchObject({ message: 'Anthropic keeps rejecting this login (HTTP 401)', status: 'auth_expired' });
+
+    scheduler.stop();
+  });
+
+  // ── The regular tick is never dropped ───────────────────────────────
+  //
+  // Live 2026-12-08: the tick was measured against the last poll of ANY kind
+  // and dropped when that was less than minPollIntervalMs ago. The startup
+  // poll lands ~20ms after start(), and timer jitter alone can put a tick a
+  // millisecond short of its own interval: 75 ten-minute gaps between Claude
+  // readings in nine days of log, plus a few fifteen-minute ones.
+
+  it('the startup poll does not push the first regular tick out by a whole interval', async () => {
+    const { adapter, fetchSpy } = scriptedAdapter([makeQuota(50)], { minPollIntervalMs: 60_000 });
+    const scheduler = new QuotaScheduler({
+      registry: makeMockRegistry(adapter),
+      db: makeMockDb([makeProviderConfig()]),
+    });
+    scheduler.start();
+    vi.advanceTimersByTime(20); // start() and the startup poll are not the same instant
+    await scheduler.pollNow();
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(60_000); // one interval after the startup poll
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fetchSpy).toHaveBeenCalledTimes(3);
+
+    scheduler.stop();
+  });
+
+  it('a tick that lands a few milliseconds short of the floor still polls', async () => {
+    const { adapter, fetchSpy } = scriptedAdapter([makeQuota(50)], { minPollIntervalMs: 60_000 });
+    const scheduler = new QuotaScheduler({
+      registry: makeMockRegistry(adapter),
+      db: makeMockDb([makeProviderConfig()]),
+    });
+    scheduler.start();
+    await scheduler.pollNow();
+    await vi.advanceTimersByTimeAsync(60_000); // tick 1 on time
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+
+    // the wall clock and the timer drift a few milliseconds apart
+    vi.setSystemTime(Date.now() - 5);
+    await vi.advanceTimersByTimeAsync(60_000); // tick 2 fires; Date.now() says 59.995s since tick 1
+    expect(fetchSpy).toHaveBeenCalledTimes(3);
+
+    scheduler.stop();
+  });
+
+  it('a forced poll restarts the tick: nothing closer than the interval, and no gap of two', async () => {
+    const { adapter, fetchSpy } = scriptedAdapter([makeQuota(50)], { minPollIntervalMs: 15_000 });
+    const scheduler = new QuotaScheduler({
+      registry: makeMockRegistry(adapter),
+      db: makeMockDb([makeProviderConfig()]),
+      baseIntervalMs: 60_000,
+    });
+    scheduler.start();
+    await scheduler.pollNow(); // t=0
+    await vi.advanceTimersByTimeAsync(30_000);
+    await scheduler.pollNow(); // dashboard entry at t=30s: 30s after the last poll, allowed
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(59_999); // the old tick would have fired at t=60s…
+    expect(fetchSpy).toHaveBeenCalledTimes(2); // …and, 30s after the forced poll, been dropped
+    await vi.advanceTimersByTimeAsync(2); // t=90.001s: one interval after the forced poll
+    expect(fetchSpy).toHaveBeenCalledTimes(3);
+
+    scheduler.stop();
+  });
 });

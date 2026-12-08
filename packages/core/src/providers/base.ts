@@ -122,10 +122,25 @@ const RETRY_DELAYS_MS = [300, 800];
 
 function netErrorCode(err: unknown): string | null {
   if (!(err instanceof Error)) return null;
-  const cause = err.cause as { code?: unknown } | undefined;
+  const own = (node: Error) => {
+    const code = (node as NodeJS.ErrnoException).code;
+    return typeof code === 'string' ? code : null;
+  };
+  const cause = err.cause as { code?: unknown; errors?: unknown } | undefined;
   if (cause && typeof cause.code === 'string') return cause.code;
-  const code = (err as NodeJS.ErrnoException).code;
-  return typeof code === 'string' ? code : null;
+  const code = own(err);
+  if (code !== null) return code;
+  // A dual-stack attempt that fails on both addresses reports an
+  // AggregateError: the codes are on its members.
+  if (cause && Array.isArray(cause.errors)) {
+    for (const member of cause.errors) {
+      if (member instanceof Error) {
+        const memberCode = own(member);
+        if (memberCode !== null) return memberCode;
+      }
+    }
+  }
+  return null;
 }
 
 /**
@@ -153,10 +168,15 @@ const NETWORK_ERROR_CODES = new Set([
 export function isNetworkFailure(err: unknown): boolean {
   const text = typeof err === 'string' ? err : err instanceof Error ? err.message : '';
   const code = netErrorCode(err) ?? /\(([A-Z][A-Z0-9_]+)\)\s*$/.exec(text)?.[1] ?? null;
-  // "Request timed out after 15000ms" (fetchJson) and "… timed out after
-  // 20000ms" (a CLI killed for hanging): the path was too slow to answer.
   return (
-    (code !== null && NETWORK_ERROR_CODES.has(code)) || /timed out after \d+ms/i.test(text)
+    (code !== null && NETWORK_ERROR_CODES.has(code)) ||
+    // "Request timed out after 15000ms" (fetchJson) and "… timed out after
+    // 20000ms" (a CLI killed for hanging): the path was too slow to answer.
+    /timed out after \d+ms/i.test(text) ||
+    // The local proxy answering a tunnel request with anything but 200 —
+    // its upstream node is down (undici's ProxyAgent reports it in words,
+    // with no code).
+    /Proxy response \(\d+\) !== 200 when HTTP Tunneling/.test(text)
   );
 }
 

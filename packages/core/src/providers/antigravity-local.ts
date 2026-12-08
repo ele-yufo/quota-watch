@@ -27,7 +27,6 @@ import https from 'node:https';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
-const readFileAsync = promisify(readFile);
 
 export class LocalUnavailableError extends Error {}
 
@@ -144,8 +143,12 @@ async function readProcessEnvironment(pid: number): Promise<string | null> {
       });
       return stdout;
     }
-    // promisify loses the encoding overload — the result is typed unknown.
-    return (await readFileAsync(`/proc/${pid}/environ`, 'utf8')) as string;
+    // fs/promises.readFile already returns a Promise. It used to be wrapped in
+    // promisify(), which appends a callback the function never calls — so this
+    // read, the poll awaiting it and the channel's every later poll (one poll
+    // in flight blocks the rest) hung forever, on every Linux host with IDE
+    // 2.35.1+. The environ file is NUL-separated; extractEnvValue splits on it.
+    return await readFile(`/proc/${pid}/environ`, 'utf8');
   } catch {
     return null;
   }
@@ -265,7 +268,35 @@ export function isConnectAuthRefusal(status: number, data: unknown): boolean {
   );
 }
 
-async function probePort(port: number, csrfToken?: string): Promise<LocalEndpoint | null> {
+/**
+ * A failed reply in the Connect service's own envelope — {code, message}.
+ * Signed out, the server answers 500 `internal: You are not logged into
+ * Antigravity`, and a probe that trusted only 200 (or the 401 envelope) then
+ * concluded "no port answered like a Connect endpoint" — the IDE was reported
+ * as not running while it sat there, open and signed out. `unimplemented` and
+ * `not_found` are excluded: they name a retired RPC, not this service. The
+ * other local service's bare 401 is not JSON (checked live 2026-12-08).
+ */
+export function isConnectErrorEnvelope(status: number, data: unknown): boolean {
+  if (typeof data !== 'object' || data === null) return false;
+  const { code, message } = data as { code?: unknown; message?: unknown };
+  return (
+    status >= 400 &&
+    typeof code === 'string' &&
+    code !== 'unimplemented' &&
+    code !== 'not_found' &&
+    typeof message === 'string'
+  );
+}
+
+interface Probe {
+  endpoint: LocalEndpoint;
+  /** Answered as a working endpoint. False = the service, but with an error of its own (signed out). */
+  answered: boolean;
+}
+
+async function probePort(port: number, csrfToken?: string): Promise<Probe | null> {
+  let fallback: Probe | null = null;
   for (const scheme of ['https', 'http'] as const) {
     const baseUrl = `${scheme}://127.0.0.1:${port}`;
     try {
@@ -280,13 +311,18 @@ async function probePort(port: number, csrfToken?: string): Promise<LocalEndpoin
       // same service without one. Anything else — 404 on a retired RPC, a
       // bare "unauthorized" from the other local service — is not it.
       if (status === 200 || isConnectAuthRefusal(status, data)) {
-        return { baseUrl, csrfToken, pid: 0 };
+        return { endpoint: { baseUrl, csrfToken, pid: 0 }, answered: true };
+      }
+      // The service answering with an error of its own is still the service:
+      // keep it as a fallback, so the quota call can surface the real reason.
+      if (!fallback && isConnectErrorEnvelope(status, data)) {
+        fallback = { endpoint: { baseUrl, csrfToken, pid: 0 }, answered: false };
       }
     } catch {
       // connection refused / wrong protocol — try the next scheme
     }
   }
-  return null;
+  return fallback;
 }
 
 // ── Endpoint resolution with cache ──────────────────────────────────────
@@ -309,12 +345,15 @@ export async function resolveLocalEndpoint(): Promise<LocalEndpoint> {
   }
 
   const results = await Promise.allSettled(ports.map((p) => probePort(p, proc.csrfToken)));
-  for (const r of results) {
-    if (r.status === 'fulfilled' && r.value) {
-      const endpoint: LocalEndpoint = { ...r.value, pid: proc.pid };
-      cached = { endpoint, expiresAt: Date.now() + ENDPOINT_CACHE_MS };
-      return endpoint;
-    }
+  const probed = results.flatMap((r) => (r.status === 'fulfilled' && r.value ? [r.value] : []));
+  // A port that answered normally wins; only when none did is the service's
+  // error answer used — so a signed-out IDE reports "sign in again", never
+  // "IDE is not running".
+  const best = probed.find((p) => p.answered) ?? probed[0];
+  if (best) {
+    const endpoint: LocalEndpoint = { ...best.endpoint, pid: proc.pid };
+    cached = { endpoint, expiresAt: Date.now() + ENDPOINT_CACHE_MS };
+    return endpoint;
   }
   throw new LocalUnavailableError('no port answered like a Connect endpoint');
 }

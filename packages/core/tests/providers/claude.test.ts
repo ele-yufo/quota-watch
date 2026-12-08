@@ -209,6 +209,40 @@ describe('claudeProvider', () => {
     expect(urls.filter((u) => u.endsWith('/profile'))).toHaveLength(1);
   });
 
+  it('a missed profile read keeps the tier already known', async () => {
+    // One throttled or timed-out read used to blank the label for an hour:
+    // the dashboard showed the provider's name where "Ultra" had been.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const profileOf = (organizationType: string, rateLimitTier?: string) => ({
+        ok: true,
+        status: 200,
+        json: () =>
+          Promise.resolve({ organization: { organization_type: organizationType, rate_limit_tier: rateLimitTier } }),
+      });
+      const throttledProfile = { ok: false, status: 429, statusText: 'Too Many Requests' };
+      let profileAnswer: () => object = () => profileOf('claude_max', 'default_claude_max_20x');
+      fetchSpy.mockImplementation(async (url: string) => (url.endsWith('/profile') ? profileAnswer() : usageOk()));
+
+      expect((await claudeProvider.fetchQuota(makeConfig())).plan).toBe('Ultra');
+
+      // half a day on the label has lapsed, and the read that was to renew it is throttled
+      vi.setSystemTime(Date.now() + 12 * 3600_000 + 1000);
+      profileAnswer = () => throttledProfile;
+      expect((await claudeProvider.fetchQuota(makeConfig())).plan).toBe('Ultra');
+      // …and is not asked again for an hour
+      await claudeProvider.fetchQuota(makeConfig());
+      expect(fetchSpy.mock.calls.filter(([url]) => String(url).endsWith('/profile'))).toHaveLength(2);
+
+      // when the read does come back, the answer wins
+      vi.setSystemTime(Date.now() + 3600_000 + 1000);
+      profileAnswer = () => profileOf('claude_pro');
+      expect((await claudeProvider.fetchQuota(makeConfig())).plan).toBe('Pro');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('sends correct headers', async () => {
     fetchSpy.mockResolvedValue({
       ok: true,
@@ -465,16 +499,73 @@ describe('claudeProvider', () => {
     expect(result.error).toBe('HTTP 401: Unauthorized');
   });
 
-  it('a login refused three times with no refresh possible gets the same hour', async () => {
+  it('a dead login refused again and again, with no refresh possible, gets the hour — and says it is dead', async () => {
     const cfg = makeConfig({ id: 'claude-stuck', credentials: { token: 'stuck-login' } });
     fetchSpy.mockResolvedValue(unauthorized);
 
-    expect((await claudeProvider.fetchQuota(cfg)).status).toBe('auth_expired');
-    expect((await claudeProvider.fetchQuota(cfg)).status).toBe('auth_expired');
-    const third = await claudeProvider.fetchQuota(cfg);
-    expect(third.status).toBe('rate_limited');
-    expect(third.error).toContain('×3');
-    expect(third.error).toContain('claude` to log in');
+    // Four refusals hand the login to the refresh path each time (its own
+    // backoff paces the attempts)…
+    for (let i = 0; i < 4; i++) {
+      expect((await claudeProvider.fetchQuota(cfg)).status).toBe('auth_expired');
+    }
+    // …the fifth starts the hour of quiet.
+    const fifth = await claudeProvider.fetchQuota(cfg);
+    // A dead login is a dead login. Reported as a throttle it read as
+    // "上游限流" on the dashboard, stayed rankable for dispatch, and — only
+    // auth_expired triggers a refresh — froze out the refresh that could save it.
+    expect(fifth.status).toBe('auth_expired');
+    expect(fifth.error).toContain('×5');
+    expect(fifth.error).toContain('claude` to log in');
+    expect(Date.parse(fifth.retryAt!) - Date.now()).toBeGreaterThan(3_500_000);
+    expect(fetchSpy).toHaveBeenCalledTimes(5);
+
+    // Through the hour: nothing is asked, and it is still reported as what it is.
+    fetchSpy.mockClear();
+    const held = await claudeProvider.fetchQuota(cfg);
+    expect(held.status).toBe('auth_expired');
+    expect(held.retryAt).toBe(fifth.retryAt);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('the cut-off sits where the refresh path has had two real attempts, not where its first retry becomes due', async () => {
+    // The refresh path backs off ten minutes after a failed attempt. At a
+    // five-minute cadence that makes the 1st and the 3rd refusal its
+    // attempts; with the cut-off on the 3rd, one transient failure of the
+    // token endpoint was all it took to silence a refreshable login for an hour.
+    const cfg = makeConfig({ id: 'claude-blip', credentials: { token: 'login-x' } });
+    fetchSpy.mockResolvedValue(unauthorized);
+
+    for (let i = 0; i < 4; i++) {
+      const quota = await claudeProvider.fetchQuota(cfg);
+      expect(quota.status).toBe('auth_expired');
+      expect(quota.retryAt).toBeUndefined(); // nothing grounds the refresh path yet
+    }
+  });
+
+  it('a new login ends the dead login’s hour at once', async () => {
+    const usageCalls = () => fetchSpy.mock.calls.filter(([url]) => String(url).endsWith('/usage'));
+    const cfg = makeConfig({ id: 'claude-relogin', credentials: { token: 'stuck-login' } });
+    fetchSpy.mockResolvedValue(unauthorized);
+    for (let i = 0; i < 5; i++) await claudeProvider.fetchQuota(cfg);
+    expect((await claudeProvider.fetchQuota(cfg)).retryAt).toBeDefined(); // held, nothing asked
+    expect(fetchSpy).toHaveBeenCalledTimes(5);
+
+    // the user ran `claude` and logged in again: not the login that was refused
+    cfg.credentials.token = 'fresh-login';
+    fetchSpy.mockResolvedValueOnce(usageOk());
+    expect((await claudeProvider.fetchQuota(cfg)).status).toBe('ok');
+    expect(usageCalls()).toHaveLength(6); // five refusals, nothing while held, one with the new login
+  });
+
+  it('a throttle wait outlives a new token — the budget is the account’s, not the login’s', async () => {
+    const cfg = makeConfig({ id: 'claude-throttled', credentials: { token: 'login-a' } });
+    fetchSpy.mockResolvedValue(withRetryAfter('600'));
+    expect((await claudeProvider.fetchQuota(cfg)).status).toBe('rate_limited');
+
+    cfg.credentials.token = 'login-b';
+    fetchSpy.mockClear();
+    expect((await claudeProvider.fetchQuota(cfg)).status).toBe('rate_limited');
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 
   it('a success in between forgets the earlier rejection', async () => {

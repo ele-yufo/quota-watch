@@ -65,6 +65,17 @@ interface Wait {
   /** epoch ms */
   until: number;
   reason: string;
+  /**
+   * 'throttle': the endpoint is metering reads (429 / 403) — the account's
+   * budget, so the wait outlives a new token.
+   * 'auth': the endpoint is refusing this login. Recorded against the token
+   * refused: a different one — the user logged in again, a refresh landed —
+   * is not the login that was refused, and ends the wait at once.
+   */
+  kind: 'throttle' | 'auth';
+  /** For 'auth': the login was already expired by its record, so this is a dead login, not the endpoint's refusal. */
+  dead?: boolean;
+  token?: string;
 }
 
 // Keyed by provider config id (not the raw token) so the wait survives token
@@ -99,7 +110,16 @@ const AUTH_REJECTED_MS = 60 * 60_000;
 
 /** A login expiring within this window counts as expired, not "still valid". */
 const EXPIRY_SLACK_MS = 5 * 60_000;
-const REPEATED_REJECTION_LIMIT = 3;
+/**
+ * Refusals of a dead login before the hour of quiet starts. Each refusal is
+ * one poll, five minutes apart; the refresh path backs off ten minutes after
+ * a failed attempt. At five, it has had two real attempts (the 1st and the
+ * 3rd refusal). The cut-off used to be the 3rd — the very poll on which that
+ * backoff ends — so one transient failure of the token endpoint, a network
+ * blip at the wrong moment, and a login that could have been refreshed sat
+ * unasked for an hour.
+ */
+const REPEATED_REJECTION_LIMIT = 5;
 const rejections = new Map<string, number>();
 
 /** True when the login is not expired by its own recorded expiry. */
@@ -110,11 +130,10 @@ function loginStillValid(config: ProviderConfig): boolean {
 
 function refusedLogin(config: ProviderConfig): ProviderQuota {
   rejections.delete(config.id);
-  return waitOut(
+  return authWaitOut(
     config,
     'Anthropic refused a still-valid login (HTTP 401) — waiting 1h before asking again; ' +
       'if this persists, run `claude` to log in again',
-    AUTH_REJECTED_MS,
   );
 }
 
@@ -122,22 +141,27 @@ function rejectedLogin(config: ProviderConfig, error: string): ProviderQuota {
   const count = (rejections.get(config.id) ?? 0) + 1;
   if (count >= REPEATED_REJECTION_LIMIT) {
     rejections.delete(config.id);
-    return waitOut(
+    return authWaitOut(
       config,
       `Anthropic keeps rejecting this login (HTTP 401 ×${count}) and it cannot be refreshed — ` +
         'waiting 1h; run `claude` to log in again',
-      AUTH_REJECTED_MS,
     );
   }
   rejections.set(config.id, count);
   return quotaError('claude', config, 'auth_expired', error);
 }
 
-function currentWait(providerId: string): Wait | null {
+function currentWait(providerId: string, token: string | undefined): Wait | null {
   const wait = waits.get(providerId);
   if (wait === undefined) return null;
   if (Date.now() >= wait.until) {
     waits.delete(providerId);
+    return null;
+  }
+  // The refusal was of another token: this login has not been refused.
+  if (wait.token !== undefined && token !== undefined && wait.token !== token) {
+    waits.delete(providerId);
+    rejections.delete(providerId);
     return null;
   }
   return wait;
@@ -145,8 +169,34 @@ function currentWait(providerId: string): Wait | null {
 
 function waitOut(config: ProviderConfig, reason: string, ms: number): ProviderQuota {
   const until = Date.now() + ms;
-  waits.set(config.id, { until, reason });
+  waits.set(config.id, { until, reason, kind: 'throttle' });
   return quotaRateLimited('claude', config, reason, new Date(until).toISOString());
+}
+
+/**
+ * An hour of quiet after the endpoint refused this login, as the official
+ * client keeps it. How it reports depends on the login: still valid by its
+ * record, the refusal is the endpoint's (seen live for 10–25 min after every
+ * throttle wait) and reads as a wait, not a failure. Expired, it is a dead
+ * login and says so — `auth_expired`, not `rate_limited`. Reporting the dead
+ * login as a throttle dressed it up as "上游限流" on the dashboard, let the
+ * dispatcher keep ranking the channel, and (because only `auth_expired`
+ * triggers a refresh) froze out the refresh that could have saved it.
+ * `retryAt` on it tells the refresh path the same thing it tells the poll:
+ * nobody asks anything before then.
+ */
+function authWaitOut(config: ProviderConfig, reason: string): ProviderQuota {
+  const until = Date.now() + AUTH_REJECTED_MS;
+  const dead = !loginStillValid(config);
+  waits.set(config.id, { until, reason, kind: 'auth', dead, token: config.credentials.token });
+  return dead ? deadLogin(config, reason, until) : quotaRateLimited('claude', config, reason, new Date(until).toISOString());
+}
+
+/** A dead login, and when asking resumes — for the poll and the refresh path alike. */
+function deadLogin(config: ProviderConfig, reason: string, until: number): ProviderQuota {
+  const quota = quotaError('claude', config, 'auth_expired', reason);
+  quota.retryAt = new Date(until).toISOString();
+  return quota;
 }
 
 /**
@@ -222,10 +272,12 @@ function planFromProfile(p: ClaudeProfileResponse): string | null {
 // The profile endpoint draws on the same per-account read budget as usage,
 // and a tier label barely moves — asking for it on every poll doubled this
 // adapter's share of that budget for nothing. A label is kept half a day; a
-// miss (endpoint down, throttled) is retried after an hour.
+// miss (endpoint down, throttled) is retried after an hour — and keeps
+// showing the label already known: one missed read used to blank it, and the
+// dashboard showed the provider's name where "Ultra" had been, for an hour.
 const PLAN_TTL_MS = 12 * 3600_000;
 const PLAN_RETRY_MS = 3600_000;
-const planLabels = new Map<string, { label: string | null; at: number }>();
+const planLabels = new Map<string, { label: string | null; at: number; failed?: boolean }>();
 
 /** Tier label — best-effort: never blocks the quota windows. */
 async function fetchPlan(
@@ -233,18 +285,21 @@ async function fetchPlan(
   headers: Record<string, string>,
 ): Promise<string | null> {
   const cached = planLabels.get(providerId);
-  if (cached && Date.now() - cached.at < (cached.label ? PLAN_TTL_MS : PLAN_RETRY_MS)) {
+  if (cached && Date.now() - cached.at < (cached.label && !cached.failed ? PLAN_TTL_MS : PLAN_RETRY_MS)) {
     return cached.label;
   }
-  let label: string | null = null;
   try {
     const res = await fetchJson<ClaudeProfileResponse>(PROFILE_URL, { headers });
-    if (res.ok) label = planFromProfile(res.data);
+    if (res.ok) {
+      const label = planFromProfile(res.data);
+      planLabels.set(providerId, { label, at: Date.now() });
+      return label;
+    }
   } catch {
     /* tier label is best-effort — never blocks the quota windows */
   }
-  planLabels.set(providerId, { label, at: Date.now() });
-  return label;
+  planLabels.set(providerId, { label: cached?.label ?? null, at: Date.now(), failed: true });
+  return cached?.label ?? null;
 }
 
 // ── Window mapping ─────────────────────────────────────────────────────
@@ -309,9 +364,11 @@ export const claudeProvider: ProviderAdapter = {
       );
     }
 
-    const held = currentWait(config.id);
+    const held = currentWait(config.id, token);
     if (held) {
-      return quotaRateLimited('claude', config, held.reason, new Date(held.until).toISOString());
+      return held.kind === 'auth' && held.dead
+        ? deadLogin(config, held.reason, held.until)
+        : quotaRateLimited('claude', config, held.reason, new Date(held.until).toISOString());
     }
 
     const headers = {

@@ -115,6 +115,16 @@ export function claudeKeychainReadError(): string | null {
   return lastKeychainError;
 }
 
+
+/**
+ * Forget the cached keychain read. Called after a refresh wrote new tokens to
+ * the item: the cache would otherwise hand out the replaced token for up to a
+ * minute, and the poll after the refresh would take a 401 for it.
+ */
+export function invalidateClaudeKeychainCache(): void {
+  keychainCache = null;
+}
+
 /** `security` failures open with the whole command line; keep the line that says why. */
 export function describeKeychainError(err: unknown): string {
   const text =
@@ -183,6 +193,10 @@ function readClaudeKeychainCredentials(): ResolvedTokens | null {
     const ttl = keychainCache.tokens ? KEYCHAIN_OK_MS : KEYCHAIN_FAIL_MS;
     if (Date.now() - keychainCache.readAt < ttl) return keychainCache.tokens;
   }
+  // A fresh read starts with a clean slate: an earlier read's reason (a
+  // timeout while the screen was locked) must not outlive it — on a machine
+  // that has never logged in, the real reason is that there is no token.
+  lastKeychainError = null;
   // stderr is piped only so a failure can say why (it is never logged raw);
   // stdout is the secret and goes nowhere but the parser.
   const readSecret = (service: string, extra: string[] = []) => {
