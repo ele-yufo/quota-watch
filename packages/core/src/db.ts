@@ -212,6 +212,22 @@ export class QuotaDB {
       }
       this.db.pragma("user_version = 8");
     }
+
+    if (version < 9) {
+      // Which windows the provider's latest successful poll carried (JSON
+      // array) — the display set. Until this existed a window the upstream
+      // retired stayed on every surface for the day MISSING_WINDOW_TTL waits
+      // before pruning its history: Codex Plus → Pro left a dead 5-hour
+      // window showing "100% used" for 24 hours (2026-12-07). Same
+      // column-existence guard as v8 — an ALTER is not idempotent.
+      const pollCols = this.db
+        .prepare(`PRAGMA table_info(provider_poll_state)`)
+        .all() as Array<{ name: string }>;
+      if (!pollCols.some((c) => c.name === "live_windows")) {
+        this.db.exec(`ALTER TABLE provider_poll_state ADD COLUMN live_windows TEXT`);
+      }
+      this.db.pragma("user_version = 9");
+    }
   }
 
   /** v3: token-usage ledger fed by CLI session logs (token monitoring). */
@@ -507,6 +523,42 @@ export class QuotaDB {
     return row ?? null;
   }
 
+  /**
+   * Record which windows the provider's latest SUCCESSFUL poll carried — the
+   * set every surface may show (see getLatestSnapshots). Written only on
+   * success, so a failing channel keeps the windows of its last good reading.
+   * Upserts: the scheduler calls it just before the poll's own 'ok' is
+   * recorded, and on a channel's first success that row does not exist yet.
+   */
+  setLiveWindows(providerId: string, windowNames: string[]): void {
+    this.db
+      .prepare(
+        `INSERT INTO provider_poll_state (provider_id, last_poll_at, last_status, live_windows)
+         VALUES (?, ?, 'ok', ?)
+         ON CONFLICT(provider_id) DO UPDATE SET live_windows = excluded.live_windows`,
+      )
+      .run(providerId, new Date().toISOString(), JSON.stringify(windowNames));
+  }
+
+  /** Per provider, the windows its latest successful poll carried. Providers without one recorded are absent. */
+  private liveWindows(): Map<string, Set<string>> {
+    const rows = this.db
+      .prepare(`SELECT provider_id, live_windows FROM provider_poll_state WHERE live_windows IS NOT NULL`)
+      .all() as Array<{ provider_id: string; live_windows: string }>;
+    const out = new Map<string, Set<string>>();
+    for (const r of rows) {
+      try {
+        const parsed: unknown = JSON.parse(r.live_windows);
+        if (Array.isArray(parsed)) {
+          out.set(r.provider_id, new Set(parsed.filter((n): n is string => typeof n === 'string')));
+        }
+      } catch {
+        /* unreadable — counts as never recorded, so nothing is hidden by it */
+      }
+    }
+    return out;
+  }
+
   getSnapshots(providerId: string, windowName: string, since: string): UsageSnapshot[] {
     const rows = this.db
       .prepare(
@@ -528,8 +580,22 @@ export class QuotaDB {
     }));
   }
 
-  /** Latest snapshot row per provider+window (for status display) */
-  getLatestSnapshots(providerId?: string): LatestSnapshot[] {
+  /**
+   * Latest snapshot row per provider+window — what every surface shows.
+   *
+   * A window the provider's latest successful poll no longer carried is left
+   * out the moment that poll lands: a plan change that removes a limit (Codex
+   * Plus → Pro retires the 5-hour window) must take it off screen, not leave
+   * it at its last reading — which for a day was "100% used". Its rows are
+   * NOT deleted here: they stay until the scheduler's MISSING_WINDOW_TTL
+   * prunes them, because a transient adapter fallback must not erase history.
+   * `includeMissing` reaches those rows (the scheduler's prune tracking);
+   * a provider with no successful poll recorded yet is returned whole.
+   */
+  getLatestSnapshots(
+    providerId?: string,
+    opts: { includeMissing?: boolean } = {},
+  ): LatestSnapshot[] {
     const sql = `
       SELECT s.provider_id, p.display_name, p.provider as provider_type,
              s.window_name, s.window_kind, s.used, s.total, s.unit, s.remaining_pct, s.reset_at, s.timestamp
@@ -544,20 +610,26 @@ export class QuotaDB {
     `;
     const params: unknown[] = providerId ? [providerId] : [];
     const rows = this.db.prepare(sql).all(...params) as Record<string, unknown>[];
+    const live = opts.includeMissing ? null : this.liveWindows();
     return sortSnapshotsForDisplay(
-      rows.map((r) => ({
-        providerId: r.provider_id as string,
-        displayName: r.display_name as string,
-        providerType: r.provider_type as string,
-        windowName: r.window_name as string,
-        windowKind: this.rowKind(r),
-        used: r.used as number,
-        total: r.total as number,
-        unit: r.unit as string,
-        remainingPct: r.remaining_pct as number,
-        resetAt: (r.reset_at as string) ?? null,
-        timestamp: r.timestamp as string,
-      })),
+      rows
+        .filter((r) => {
+          const carried = live?.get(r.provider_id as string);
+          return carried === undefined || carried.has(r.window_name as string);
+        })
+        .map((r) => ({
+          providerId: r.provider_id as string,
+          displayName: r.display_name as string,
+          providerType: r.provider_type as string,
+          windowName: r.window_name as string,
+          windowKind: this.rowKind(r),
+          used: r.used as number,
+          total: r.total as number,
+          unit: r.unit as string,
+          remainingPct: r.remaining_pct as number,
+          resetAt: (r.reset_at as string) ?? null,
+          timestamp: r.timestamp as string,
+        })),
     );
   }
 

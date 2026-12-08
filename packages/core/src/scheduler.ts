@@ -30,7 +30,11 @@ const DEFAULT_BASE_MS = 15_000;
 const DEFAULT_ACTIVE_MS = 10_000;
 const DEFAULT_IDLE_MS = 60_000;
 const RECONCILE_MS = 30_000;
-/** How long a window must be absent from successful polls before its rows go. */
+/**
+ * How long a window must be absent from successful polls before its rows go.
+ * It leaves the screen on the first poll without it; this only decides how
+ * long its history survives a comeback.
+ */
 const MISSING_WINDOW_TTL_MS = 24 * 3_600_000;
 /**
  * How soon a poll that died on the network path is tried again. fetchJson's
@@ -324,17 +328,28 @@ export class QuotaScheduler {
           providerId,
         );
       }
+      // What this poll carried is what every surface may show from now on.
+      // A window the upstream retired — a plan change that removes a limit
+      // (Codex Plus → Pro drops the 5-hour window) — leaves the screen with
+      // this poll, instead of sitting at its last reading ("100% used") for
+      // the day its history is still kept. Best-effort: without it the row
+      // set simply stays unfiltered.
+      try {
+        this.config.db.setLiveWindows(providerId, quota.windows.map((w) => w.name));
+      } catch {
+        // non-fatal
+      }
       // A window missing from a successful poll may be transient (adapter
       // fallback, upstream hiccup) — pruning on a short hysteresis erased a
       // week of history when Antigravity fell back to its Google variant for
-      // two polls. Give it a full day before treating the rename/removal as
-      // real; the ghost row shows a stale value for that day, which is the
-      // honest trade against destroying data. Best-effort, never fatal.
+      // two polls. So give it a full day before deleting its rows. It is off
+      // screen the whole time (setLiveWindows above); the day only decides
+      // whether its history survives a comeback. Best-effort, never fatal.
       try {
         const keep = new Set(quota.windows.map((w) => w.name));
         const known = new Set(
           this.config.db
-            .getLatestSnapshots()
+            .getLatestSnapshots(undefined, { includeMissing: true })
             .filter((s) => s.providerId === providerId)
             .map((s) => s.windowName),
         );

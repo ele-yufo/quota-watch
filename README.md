@@ -164,6 +164,11 @@ once 10s later rather than at the next tick, and while such a failure stands `/q
 marks the channel with `poll.network: true` — the dashboard shows that as the network
 being down, not as the channel's collection being broken.
 
+What a channel shows is what its latest successful poll carried. A window the upstream
+stops sending — a plan change that removes a limit (Codex Plus → Pro retires the
+5-hour window), a rename — leaves every surface with that poll instead of sitting at
+its last reading; its history is kept for a day in case it comes back.
+
 ## Configuration
 
 `~/.quota-watch/config.json` (created on demand):
