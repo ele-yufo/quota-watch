@@ -1,6 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { QuotaScheduler } from '../src/scheduler.js';
-import type { SchedulerConfig } from '../src/scheduler.js';
 import type { ProviderAdapter } from '../src/providers/types.js';
 import type { ProviderRegistry } from '../src/providers/index.js';
 import type { QuotaDB } from '../src/db.js';
@@ -30,11 +29,35 @@ function makeQuota(used: number, total = 100): ProviderQuota {
     windows: [
       {
         name: 'daily',
+        kind: 'day',
         used,
         total,
         unit: 'tokens',
         remaining: total - used,
         remainingPct: total > 0 ? ((total - used) / total) * 100 : 0,
+        resetAt: null,
+        unlimited: false,
+      },
+    ],
+    fetchedAt: new Date().toISOString(),
+  };
+}
+
+function makeBalanceQuota(remaining: number): ProviderQuota {
+  return {
+    provider: 'test',
+    account: 'test',
+    plan: 'free',
+    status: 'ok',
+    windows: [
+      {
+        name: 'balance (CU)',
+        kind: 'balance',
+        used: 0,
+        total: remaining,
+        unit: 'cu',
+        remaining,
+        remainingPct: remaining > 0 ? 100 : 0,
         resetAt: null,
         unlimited: false,
       },
@@ -221,6 +244,147 @@ describe('QuotaScheduler', () => {
     // Third poll fires at activeInterval (500ms)
     await vi.advanceTimersByTimeAsync(500);
     // usage changed again → stays active
+    expect(scheduler.getIntervalMs('test-provider')).toBe(500);
+
+    scheduler.stop();
+  });
+
+  it('keeps a balance-only provider active while its balance drains', async () => {
+    // Colab/PAYG balance windows always report used=0; the remaining balance
+    // is the activity signal. Without it, a running GPU would look idle.
+    const adapter = makeMockAdapter([
+      makeBalanceQuota(1000),
+      makeBalanceQuota(990),
+      makeBalanceQuota(980),
+    ]);
+    const registry = makeMockRegistry(adapter);
+    const db = makeMockDb([makeProviderConfig()]);
+
+    const scheduler = new QuotaScheduler({
+      registry,
+      db,
+      baseIntervalMs: 1000,
+      activeIntervalMs: 500,
+      idleIntervalMs: 3000,
+    });
+    scheduler.start();
+
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(scheduler.getIntervalMs('test-provider')).toBe(1000); // one data point
+
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(scheduler.getIntervalMs('test-provider')).toBe(500); // balance dropped
+
+    await vi.advanceTimersByTimeAsync(500);
+    expect(scheduler.getIntervalMs('test-provider')).toBe(500); // still draining
+
+    scheduler.stop();
+  });
+
+  it('does not let a falling balance cancel out a rising used pool', async () => {
+    // LibTV: the gift pool's used rises by exactly what the account balance
+    // falls by, so a summed signal would look flat while credits are spent.
+    const libtvLike = (spent: number): ProviderQuota => ({
+      provider: 'test',
+      account: 'test',
+      plan: 'free',
+      status: 'ok',
+      windows: [
+        {
+          name: 'gift credits',
+          kind: 'unknown',
+          used: spent,
+          total: 1000,
+          unit: 'credits',
+          remaining: 1000 - spent,
+          remainingPct: ((1000 - spent) / 1000) * 100,
+          resetAt: null,
+          unlimited: false,
+        },
+        {
+          name: 'balance (credits)',
+          kind: 'balance',
+          used: 0,
+          total: 1000 - spent,
+          unit: 'credits',
+          remaining: 1000 - spent,
+          remainingPct: 100,
+          resetAt: null,
+          unlimited: false,
+        },
+      ],
+      fetchedAt: new Date().toISOString(),
+    });
+
+    const adapter = makeMockAdapter([libtvLike(100), libtvLike(110), libtvLike(120)]);
+    const registry = makeMockRegistry(adapter);
+    const db = makeMockDb([makeProviderConfig()]);
+
+    const scheduler = new QuotaScheduler({
+      registry,
+      db,
+      baseIntervalMs: 1000,
+      activeIntervalMs: 500,
+      idleIntervalMs: 3000,
+    });
+    scheduler.start();
+
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(scheduler.getIntervalMs('test-provider')).toBe(1000);
+
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(scheduler.getIntervalMs('test-provider')).toBe(500);
+
+    await vi.advanceTimersByTimeAsync(500);
+    expect(scheduler.getIntervalMs('test-provider')).toBe(500);
+
+    scheduler.stop();
+  });
+
+  it('treats a zero balance with rising used as active', async () => {
+    // OpenRouter over-limit: the balance stays at zero, but cumulative used
+    // keeps climbing — the account is still spending.
+    const overLimit = (used: number): ProviderQuota => ({
+      provider: 'test',
+      account: 'test',
+      plan: 'free',
+      status: 'ok',
+      windows: [
+        {
+          name: 'credits',
+          kind: 'balance',
+          used,
+          total: 0,
+          unit: 'usd',
+          remaining: 0,
+          remainingPct: 0,
+          resetAt: null,
+          unlimited: false,
+        },
+      ],
+      fetchedAt: new Date().toISOString(),
+    });
+
+    const adapter = makeMockAdapter([overLimit(12), overLimit(13), overLimit(14)]);
+    const registry = makeMockRegistry(adapter);
+    const db = makeMockDb([makeProviderConfig()]);
+
+    const scheduler = new QuotaScheduler({
+      registry,
+      db,
+      baseIntervalMs: 1000,
+      activeIntervalMs: 500,
+      idleIntervalMs: 3000,
+    });
+    scheduler.start();
+
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(scheduler.getIntervalMs('test-provider')).toBe(1000);
+
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(scheduler.getIntervalMs('test-provider')).toBe(500);
+
+    await vi.advanceTimersByTimeAsync(500);
     expect(scheduler.getIntervalMs('test-provider')).toBe(500);
 
     scheduler.stop();
@@ -546,8 +710,8 @@ describe('QuotaScheduler', () => {
       plan: 'pro',
       status: 'ok',
       windows: [
-        { name: 'daily', used: 50, total: 100, unit: 'tokens', remaining: 50, remainingPct: 50, resetAt: null, unlimited: false },
-        { name: 'monthly', used: 1000, total: 5000, unit: 'tokens', remaining: 4000, remainingPct: 80, resetAt: null, unlimited: false },
+        { name: 'daily', kind: 'day', used: 50, total: 100, unit: 'tokens', remaining: 50, remainingPct: 50, resetAt: null, unlimited: false },
+        { name: 'monthly', kind: 'month', used: 1000, total: 5000, unit: 'tokens', remaining: 4000, remainingPct: 80, resetAt: null, unlimited: false },
       ],
       fetchedAt: '2026-06-30T12:00:00.000Z',
     };
@@ -765,7 +929,7 @@ describe('QuotaScheduler', () => {
       makeQuota(50),
     ];
     const fetchSpy = vi.fn(async (): Promise<ProviderQuota> => {
-      const next = outcomes.length > 1 ? outcomes.shift() : outcomes[0];
+      const next = outcomes.length > 1 ? outcomes.shift()! : outcomes[0]!;
       if (next instanceof Error) throw next;
       return next;
     });

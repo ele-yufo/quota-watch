@@ -3,7 +3,7 @@ import chalk from 'chalk';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { QuotaDB, loadAppConfig, withoutHiddenWindows } from '@quota-watch/core';
-import { renderQuotaBar, renderPace, renderResetTime } from '../render.js';
+import { renderQuotaBar, renderPace, renderResetTime, formatTokens } from '../render.js';
 
 // ── Constants ──────────────────────────────────────────────────────────
 
@@ -33,6 +33,21 @@ interface WindowRow {
 }
 
 // ── Helpers ────────────────────────────────────────────────────────────
+
+function formatBalanceAmount(remaining: number, unit: string): string {
+  if (unit === 'cny' || unit === 'usd') {
+    const symbol = unit === 'cny' ? '¥' : '$';
+    return remaining > 0 && remaining < 0.005
+      ? `${symbol}<0.01`
+      : `${symbol}${remaining.toFixed(2)}`;
+  }
+  if (unit === 'cu') {
+    return remaining > 0 && remaining < 0.005 ? '<0.01 CU' : `${remaining.toFixed(2)} CU`;
+  }
+  // formatTokens rounds to whole units; a fractional credit must not read 0.
+  if (remaining > 0 && remaining < 1) return `<1 ${unit}`;
+  return `${formatTokens(remaining)} ${unit}`;
+}
 
 function formatTimeAgo(date: Date): string {
   const diffMs = Date.now() - date.getTime();
@@ -118,6 +133,29 @@ function render(rows: WindowRow[]): void {
       lines.push(boxLine(`  ${providerLabel}`, WIDTH));
 
       for (const row of group) {
+        // Balance windows (Colab CU, PAYG money, credit pools) have no reset
+        // cycle and their remaining share is always 100% — a bar would make
+        // 1 CU and 1500 CU look identical. Headline the raw amount instead.
+        if (row.windowKind === 'balance') {
+          const remaining = Math.max(0, row.total - row.used);
+          const amount = formatBalanceAmount(remaining, row.unit);
+          // A balance that reports used=0 has no meaningful ratio (Colab,
+          // Dreamina, LibTV's account pool) — show the raw amount. When the
+          // provider does report a real total and used (OpenRouter, AIHubMix),
+          // keep the share visible alongside the balance. The bar already
+          // carries its own remaining percentage; don't print a second,
+          // unlabeled one next to it.
+          if (row.used > 0 && row.total > 0) {
+            const bar = renderQuotaBar(row.remainingPct, 16);
+            const line = `    ${chalk.dim(row.windowName.padEnd(16))} ${bar}  ${chalk.bold(amount)} ${chalk.dim('left')}`;
+            lines.push(boxLine(line, WIDTH));
+          } else {
+            const line = `    ${chalk.dim(row.windowName.padEnd(16))} ${chalk.dim('—')} ${chalk.bold(amount)} ${chalk.dim('remaining')}`;
+            lines.push(boxLine(line, WIDTH));
+          }
+          continue;
+        }
+
         // Estimate usage percentage (consumed = 100 - remainingPct)
         const usedPct = 100 - row.remainingPct;
         const bar = renderQuotaBar(row.remainingPct, 16);

@@ -67,9 +67,18 @@ export function statusCommand(program: Command): void {
           colWidths: [20, 16, 30, 12, 12, 14, 16],
         });
 
-        // Run predictions for each row
+        // Run predictions for each row. A balance window that also reports
+        // cumulative usage (OpenRouter, AIHubMix) keeps its prediction. A
+        // balance-only window (Colab, Dreamina, LibTV's account pool) has
+        // used=0 by design — a burn rate derived from its balance snapshots
+        // would need top-up/grant/negative-balance special cases, so skip it.
         const predictions = new Map<string, ReturnType<typeof predictConsumption>>();
         for (const row of rows) {
+          if (row.windowKind === 'balance' && row.used === 0) continue;
+          // An exhausted (or over-limit) window has no future to predict;
+          // a negative remainder would otherwise print a negative countdown.
+          // remainingPct keeps sub-cent precision that rounded used/total lose.
+          if (row.remainingPct <= 0) continue;
           const since = new Date(Date.now() - 7 * 86_400_000).toISOString();
           const snapshots = db.getSnapshots(row.providerId, row.windowName, since);
           const pred = predictConsumption(snapshots, row.used, row.total, row.resetAt);
@@ -96,7 +105,11 @@ export function statusCommand(program: Command): void {
           const bar = isBalance ? chalk.dim('—') : renderQuotaBar(row.remainingPct, 16);
 
           const pred = predictions.get(`${row.providerId}:${row.windowName}`);
-          const paceStr = isBalance ? chalk.dim('—') : renderPace(pred?.pace ?? 0);
+          const paceStr = isBalance
+            ? chalk.dim('—')
+            : row.remainingPct <= 0
+              ? chalk.red('exhausted')
+              : renderPace(pred?.pace ?? 0);
 
           const resetStr = isBalance ? chalk.dim('—') : renderResetTime(row.resetAt);
 

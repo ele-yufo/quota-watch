@@ -12,12 +12,10 @@
  *   Usage rate: 0.00/hr
  *   Active assignments: 0
  *
- * Colab CUs roll over for 90 days rather than resetting monthly. When the user
- * optionally sets `credentials.monthlyCu` (e.g. "2500"), a `monthly (1mo)`
- * progress window is emitted alongside `balance (CU)` (`total >= balance` so
- * rollover above the monthly grant reads as 0 used rather than negative). If
- * `credentials.resetDay` (1–31) is also set, `monthly (1mo).resetAt` tracks the
- * next local-midnight occurrence of that day of the month.
+ * Colab grants compute units monthly but they roll over for 90 days rather
+ * than resetting on a fixed day. The CLI exposes only the current balance, so
+ * the adapter surfaces exactly that as `balance (CU)` and computes no reset
+ * time — no monthly bar, no reset-day countdown.
  */
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -43,26 +41,6 @@ export function resolveColabCli(override?: string): string | null {
   return candidates.find((p) => existsSync(p)) ?? null;
 }
 
-/**
- * What is wrong with the channel's optional settings, in words for the person
- * who typed them — or null when there is nothing. The adapter reads these
- * leniently (an unusable value is ignored); the setup path uses this to
- * refuse them instead of saving a monthly bar that then never appears.
- */
-export function validateColabOptions(credentials: Record<string, string>): string | null {
-  const cap = credentials.monthlyCu?.trim();
-  const day = credentials.resetDay?.trim();
-  if (cap && parseMonthlyCap(cap) === null) {
-    return `每月 CU 额度要填一个正数（例如 2500），收到的是「${cap}」`;
-  }
-  if (day && parseResetDay(day) === null) {
-    return `每月重置日要填 1–31 的整数（例如 3），收到的是「${day}」`;
-  }
-  // the reset day only has something to count down to once there is a monthly bar
-  if (day && !cap) return '每月重置日要和「每月 CU 额度」一起填，否则没有可倒计时的进度条';
-  return null;
-}
-
 export interface ColabUsage {
   currentBalance: number;
   usageRateHourly: number | null;
@@ -71,44 +49,6 @@ export interface ColabUsage {
 
 function roundCu(value: number): number {
   return Math.round(value * 100) / 100;
-}
-
-function parseMonthlyCap(raw: string | undefined): number | null {
-  if (!raw || !raw.trim()) return null;
-  const n = Number(raw.trim());
-  // Rounded BEFORE the check: "0.001" rounds to 0, and a 0 cap would draw a
-  // monthly bar that reads "0% used" whatever the balance.
-  return Number.isFinite(n) ? (roundCu(n) > 0 ? roundCu(n) : null) : null;
-}
-
-function parseResetDay(raw: string | undefined): number | null {
-  if (!raw) return null;
-  const trimmed = raw.trim();
-  if (!/^\d+$/.test(trimmed)) return null;
-  const day = Number(trimmed);
-  return Number.isInteger(day) && day >= 1 && day <= 31 ? day : null;
-}
-
-function localMonthDayMidnight(year: number, monthIndex: number, targetDay: number): Date {
-  // Normalize year/month first so monthIndex = 12 advances cleanly to January.
-  const firstOfMonth = new Date(year, monthIndex, 1, 0, 0, 0, 0);
-  const lastDay = new Date(firstOfMonth.getFullYear(), firstOfMonth.getMonth() + 1, 0).getDate();
-  const clamped = Math.min(Math.max(1, targetDay), lastDay);
-  return new Date(firstOfMonth.getFullYear(), firstOfMonth.getMonth(), clamped, 0, 0, 0, 0);
-}
-
-/**
- * Next local-midnight ISO timestamp for a monthly billing/reset day (1–31),
- * clamping short months (e.g. 31 → Feb 28/29) instead of overflowing.
- */
-export function computeNextResetAt(resetDay: number, now: Date = new Date()): string {
-  const year = now.getFullYear();
-  const month = now.getMonth();
-  const candidate = localMonthDayMidnight(year, month, resetDay);
-  if (candidate.getTime() > now.getTime()) {
-    return candidate.toISOString();
-  }
-  return localMonthDayMidnight(year, month + 1, resetDay).toISOString();
 }
 
 export function parseColabUsage(stdout: string): ColabUsage | null {
@@ -145,39 +85,20 @@ function planLabel(usage: ColabUsage): string {
   return 'Colab';
 }
 
-function buildWindows(
-  balance: number,
-  monthlyCap: number | null,
-  monthlyResetAt: string | null,
-): QuotaWindow[] {
-  const windows: QuotaWindow[] = [];
-  if (monthlyCap !== null) {
-    const total = Math.max(monthlyCap, balance);
-    const used = roundCu(Math.max(0, total - balance));
-    windows.push({
-      name: 'monthly (1mo)',
-      kind: 'month',
-      used,
-      total,
+function buildWindows(balance: number): QuotaWindow[] {
+  return [
+    {
+      name: 'balance (CU)',
+      kind: 'balance',
+      used: 0,
+      total: balance,
       unit: 'cu',
       remaining: balance,
-      remainingPct: total > 0 ? (balance / total) * 100 : 0,
-      resetAt: monthlyResetAt,
+      remainingPct: balance > 0 ? 100 : 0,
+      resetAt: null,
       unlimited: false,
-    });
-  }
-  windows.push({
-    name: 'balance (CU)',
-    kind: 'balance',
-    used: 0,
-    total: balance,
-    unit: 'cu',
-    remaining: balance,
-    remainingPct: balance > 0 ? 100 : 0,
-    resetAt: null,
-    unlimited: false,
-  });
-  return windows;
+    },
+  ];
 }
 
 /**
@@ -312,14 +233,6 @@ export const colabProvider: ProviderAdapter = {
       );
     }
 
-    const monthlyCap = parseMonthlyCap(config.credentials.monthlyCu);
-    const resetDay = parseResetDay(config.credentials.resetDay);
-    const monthlyResetAt = monthlyCap !== null && resetDay !== null ? computeNextResetAt(resetDay) : null;
-    return quotaOk(
-      'colab',
-      config.id,
-      planLabel(usage),
-      buildWindows(usage.currentBalance, monthlyCap, monthlyResetAt),
-    );
+    return quotaOk('colab', config.id, planLabel(usage), buildWindows(usage.currentBalance));
   },
 };

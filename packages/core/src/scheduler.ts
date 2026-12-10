@@ -49,7 +49,7 @@ const RECOVERY_POLL_DELAY_MS = 10_000;
 
 interface ProviderState {
   timer: ReturnType<typeof setInterval> | null;
-  lastUsedValues: number[];   // ring buffer of last 3 `used` values across all windows
+  lastActivityValues: string[]; // ring buffer of last 3 per-window activity fingerprints
   pollCount: number;
   currentInterval: number;
 }
@@ -119,7 +119,7 @@ export class QuotaScheduler {
       clearInterval(this.reconcileTimer);
       this.reconcileTimer = null;
     }
-    for (const [id, state] of this.states) {
+    for (const state of this.states.values()) {
       if (state.timer !== null) {
         clearInterval(state.timer);
         state.timer = null;
@@ -195,7 +195,7 @@ export class QuotaScheduler {
     const interval = this.clampInterval(providerId, this.config.baseIntervalMs);
     const state: ProviderState = {
       timer: null,
-      lastUsedValues: [],
+      lastActivityValues: [],
       pollCount: 0,
       currentInterval: interval,
     };
@@ -477,13 +477,19 @@ export class QuotaScheduler {
 
     state.pollCount++;
 
-    // Compute a single "used" signal from all windows (sum of used values)
-    const totalUsed = quota.windows.reduce((sum, w) => sum + w.used, 0);
+    // Per-window fingerprint, not a sum: a gift pool's `used` can rise by
+    // exactly what the account balance falls by (LibTV), and an over-limit
+    // balance can stay at zero while `used` keeps climbing (OpenRouter).
+    // Either way the provider is still active. resetAt is deliberately out:
+    // sliding windows move it on every poll and would never look idle.
+    const activitySignal = quota.windows
+      .map((w) => `${w.name}\u0000${w.used}\u0000${w.total}\u0000${w.remaining}`)
+      .sort()
+      .join('\u0001');
 
-    // Track last 3 used values
-    state.lastUsedValues.push(totalUsed);
-    if (state.lastUsedValues.length > 3) {
-      state.lastUsedValues.shift();
+    state.lastActivityValues.push(activitySignal);
+    if (state.lastActivityValues.length > 3) {
+      state.lastActivityValues.shift();
     }
 
     // Determine new interval based on adaptive logic
@@ -505,7 +511,7 @@ export class QuotaScheduler {
   }
 
   private computeInterval(state: ProviderState): number {
-    const values = state.lastUsedValues;
+    const values = state.lastActivityValues;
 
     // Need at least 2 data points to detect change
     if (values.length < 2) {

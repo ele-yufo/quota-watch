@@ -162,18 +162,6 @@ export const PROVIDER_AUTH_META: ProviderAuthMeta[] = [
     nonDispatchReason: "not a model-dispatch channel — quota is Colab compute units",
     cliSource: "colab-cli",
     cliLoginHint: "登录一次官方 CLI：`colab usage`（自动复用本机 OAuth 凭据）",
-    fields: [
-      {
-        key: "monthlyCu",
-        label: "每月 CU 额度（可选）",
-        hint: "例如 2500；填写后按该上限显示消耗进度条，留空仅显示剩余 CU",
-      },
-      {
-        key: "resetDay",
-        label: "每月重置日（可选，1–31）",
-        hint: "例如 3；配合每月 CU 额度按本地每月该日 00:00 推算倒计时，留空不推算",
-      },
-    ],
   },
   {
     // Official libtv CLI's login (credentials.json). The CLI exposes no credit

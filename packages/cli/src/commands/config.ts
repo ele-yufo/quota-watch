@@ -25,7 +25,6 @@ import {
   openrouterProvider,
   aihubmixProvider,
   orcarouterProvider,
-  validateColabOptions,
 } from '@quota-watch/core';
 import type { ProviderAdapter, ProviderAuthMeta, ProviderConfig } from '@quota-watch/core';
 
@@ -215,16 +214,6 @@ async function cmdAdd(providerSlug: string | undefined): Promise<void> {
     }
     credentials[prompt.name] = value;
   }
-  if (meta.slug === 'colab') {
-    // the adapter ignores an unusable allowance or reset day; say so now
-    // instead of saving a channel whose monthly bar never appears
-    const problem = validateColabOptions(credentials);
-    if (problem) {
-      console.error(chalk.red(`${problem} — provider not saved. Re-run config add.`));
-      return;
-    }
-  }
-
   const now = new Date().toISOString();
   const config: ProviderConfig = {
     id: randomUUID(),

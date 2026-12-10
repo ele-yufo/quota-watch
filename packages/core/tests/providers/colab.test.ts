@@ -19,7 +19,7 @@ vi.mock('node:fs', async (importOriginal) => ({
   existsSync: fsMock.existsSync,
 }));
 
-const { colabProvider, parseColabUsage, computeNextResetAt, validateColabOptions, failureReason } =
+const { colabProvider, parseColabUsage, failureReason } =
   await import('../../src/providers/colab.js');
 
 function makeConfig(
@@ -135,7 +135,7 @@ describe('colabProvider', () => {
     expect(execMock.execFile).not.toHaveBeenCalled();
   });
 
-  it('maps balance-only output when monthlyCu is not configured', async () => {
+  it('maps balance-only output', async () => {
     mockExecSuccess(REAL_OUTPUT);
     const quota = await colabProvider.fetchQuota(makeConfig());
 
@@ -180,60 +180,15 @@ describe('colabProvider', () => {
     expect(execMock.execFileSync).not.toHaveBeenCalled();
   });
 
-  it('adds a monthly progress window when monthlyCu is configured and clamps rollover above cap', async () => {
+  it('ignores legacy monthlyCu/resetDay credentials and emits only the raw balance', async () => {
     mockExecSuccess(REAL_OUTPUT);
     const quota = await colabProvider.fetchQuota(
-      makeConfig({ cliPath: '/fake/colab', monthlyCu: '2500' }),
+      makeConfig({ cliPath: '/fake/colab', monthlyCu: '2500', resetDay: '3' }),
     );
 
     expect(quota.status).toBe('ok');
-    expect(quota.windows).toEqual([
-      {
-        name: 'monthly (1mo)',
-        kind: 'month',
-        used: 1001.66,
-        total: 2500,
-        unit: 'cu',
-        remaining: 1498.34,
-        remainingPct: (1498.34 / 2500) * 100,
-        resetAt: null,
-        unlimited: false,
-      },
-      {
-        name: 'balance (CU)',
-        kind: 'balance',
-        used: 0,
-        total: 1498.34,
-        unit: 'cu',
-        remaining: 1498.34,
-        remainingPct: 100,
-        resetAt: null,
-        unlimited: false,
-      },
-    ]);
-
-    mockExecSuccess('Current balance: 3200.00 compute units\nUsage rate: 0.00/hr\nActive assignments: 0');
-    const rolled = await colabProvider.fetchQuota(
-      makeConfig({ cliPath: '/fake/colab', monthlyCu: '2500' }),
-    );
-    expect(rolled.windows[0]).toMatchObject({
-      name: 'monthly (1mo)',
-      used: 0,
-      total: 3200,
-      remaining: 3200,
-      remainingPct: 100,
-    });
-  });
-
-  it('ignores blank or invalid monthlyCu values', async () => {
-    mockExecSuccess(REAL_OUTPUT);
-    for (const monthlyCu of ['', '  ', '0', '-10', 'abc']) {
-      const quota = await colabProvider.fetchQuota(
-        makeConfig({ cliPath: '/fake/colab', monthlyCu }),
-      );
-      expect(quota.status).toBe('ok');
-      expect(quota.windows.map((w) => w.name)).toEqual(['balance (CU)']);
-    }
+    expect(quota.windows.map((w) => w.name)).toEqual(['balance (CU)']);
+    expect(quota.windows[0]!.resetAt).toBeNull();
   });
 
   it('shows active assignment count and hourly burn rate in plan while running', async () => {
@@ -292,30 +247,6 @@ describe('colabProvider', () => {
     expect(res.error).toContain('no parseable compute unit balance');
   });
 
-  it('sets monthly (1mo) resetAt from resetDay while keeping balance (CU) resetAt null', async () => {
-    vi.useFakeTimers();
-    const now = new Date(2026, 10, 28, 2, 54, 0, 0); // 2026-11-28 local
-    vi.setSystemTime(now);
-    mockExecSuccess(REAL_OUTPUT);
-
-    const quota = await colabProvider.fetchQuota(
-      makeConfig({ cliPath: '/fake/colab', monthlyCu: '2500', resetDay: '3' }),
-    );
-    expect(quota.status).toBe('ok');
-    expect(quota.windows[0]!.resetAt).toBe(new Date(2026, 11, 3, 0, 0, 0, 0).toISOString());
-    expect(quota.windows[1]!.resetAt).toBeNull();
-  });
-
-  it('ignores blank or invalid resetDay values', async () => {
-    mockExecSuccess(REAL_OUTPUT);
-    for (const resetDay of ['', '  ', '0', '-3', '32', '3.5', 'abc']) {
-      const quota = await colabProvider.fetchQuota(
-        makeConfig({ cliPath: '/fake/colab', monthlyCu: '2500', resetDay }),
-      );
-      expect(quota.status).toBe('ok');
-      expect(quota.windows[0]!.resetAt).toBeNull();
-    }
-  });
 });
 
 // ── Reviewed 2026-12-08, against the CLI's own source (google-colab-cli 0.8.0) ──
@@ -394,71 +325,9 @@ describe('colabProvider — failure classification and setup', () => {
   it('a balance run below zero reads as nothing left, never as a positive balance', async () => {
     expect(parseColabUsage('Current balance: -12.34 compute units')?.currentBalance).toBe(0);
     mockExecSuccess('Current balance: -12.34 compute units\nUsage rate: 4.00/hr\nActive assignments: 1');
-    const quota = await colabProvider.fetchQuota(makeConfig({ cliPath: '/fake/colab', monthlyCu: '2500' }));
+    const quota = await colabProvider.fetchQuota(makeConfig());
     expect(quota.windows.map((w) => [w.name, w.used, w.total])).toEqual([
-      ['monthly (1mo)', 2500, 2500],
       ['balance (CU)', 0, 0],
     ]);
-  });
-
-  it('an allowance that rounds to zero is no allowance', async () => {
-    mockExecSuccess(REAL_OUTPUT);
-    for (const monthlyCu of ['0.001', '0.004']) {
-      const quota = await colabProvider.fetchQuota(makeConfig({ cliPath: '/fake/colab', monthlyCu }));
-      expect(quota.windows.map((w) => w.name)).toEqual(['balance (CU)']);
-    }
-  });
-});
-
-describe('validateColabOptions', () => {
-  const ok = (credentials: Record<string, string>) => expect(validateColabOptions(credentials)).toBeNull();
-  const problem = (credentials: Record<string, string>) => expect(validateColabOptions(credentials));
-
-  it('accepts nothing, an allowance, or an allowance with its reset day', () => {
-    ok({});
-    ok({ monthlyCu: '2500' });
-    ok({ monthlyCu: ' 2500.5 ', resetDay: '3' });
-  });
-
-  it('refuses an allowance or reset day the adapter would silently ignore', () => {
-    // the adapter reads these leniently: saved as typed, the monthly bar would never appear
-    for (const monthlyCu of ['2,500', '2500 CU', 'abc', '0', '-5', '0.001']) {
-      problem({ monthlyCu }).toContain('每月 CU 额度');
-    }
-    for (const resetDay of ['3号', '0', '32', '1.5']) {
-      problem({ monthlyCu: '2500', resetDay }).toContain('每月重置日');
-    }
-  });
-
-  it('a reset day on its own has nothing to count down to', () => {
-    problem({ resetDay: '3' }).toContain('一起填');
-  });
-});
-
-describe('computeNextResetAt', () => {
-  it('picks current month when target day is still ahead', () => {
-    const now = new Date(2026, 10, 1, 14, 30, 0, 0); // Nov 1
-    expect(computeNextResetAt(3, now)).toBe(new Date(2026, 10, 3, 0, 0, 0, 0).toISOString());
-  });
-
-  it('advances to next month when on or past target day midnight', () => {
-    const exact = new Date(2026, 10, 3, 0, 0, 0, 0); // Nov 3 00:00
-    expect(computeNextResetAt(3, exact)).toBe(new Date(2026, 11, 3, 0, 0, 0, 0).toISOString());
-
-    const after = new Date(2026, 10, 28, 2, 54, 0, 0); // Nov 28
-    expect(computeNextResetAt(3, after)).toBe(new Date(2026, 11, 3, 0, 0, 0, 0).toISOString());
-  });
-
-  it('rolls December cleanly into January of next year', () => {
-    const dec = new Date(2026, 11, 10, 8, 0, 0, 0); // Dec 10, 2026
-    expect(computeNextResetAt(3, dec)).toBe(new Date(2027, 0, 3, 0, 0, 0, 0).toISOString());
-  });
-
-  it('clamps short months instead of overflowing to the next month', () => {
-    const jan31 = new Date(2026, 0, 31, 12, 0, 0, 0); // Jan 31, 2026 (non-leap)
-    expect(computeNextResetAt(31, jan31)).toBe(new Date(2026, 1, 28, 0, 0, 0, 0).toISOString());
-
-    const febLeap = new Date(2024, 1, 20, 12, 0, 0, 0); // Feb 20, 2024 (leap year)
-    expect(computeNextResetAt(31, febLeap)).toBe(new Date(2024, 1, 29, 0, 0, 0, 0).toISOString());
   });
 });

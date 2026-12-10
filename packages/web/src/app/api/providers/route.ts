@@ -4,7 +4,6 @@ import {
   getProviderAuthMeta,
   resolveOpenCodeGoCredentials,
   readShellEnvVar,
-  validateColabOptions,
 } from '@quota-watch/core';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
@@ -97,8 +96,7 @@ export async function POST(request: NextRequest) {
     }
   } else {
     // oauth-file: the token is resolved from the CLI store at fetch time,
-    // while optional provider settings (Colab's monthly CU allowance and
-    // reset day) may be stored.
+    // while optional provider settings may be stored.
     for (const field of meta.fields ?? []) {
       const raw = bodyCredentials?.[field.key];
       if (raw === undefined || raw === null) continue;
@@ -109,10 +107,27 @@ export async function POST(request: NextRequest) {
       if (raw.trim()) credentials[field.key] = raw.trim();
     }
     if (slug === 'colab') {
-      // The adapter reads these leniently: an unusable value would be saved
-      // without a word, and the monthly bar would simply never appear.
-      const problem = validateColabOptions(credentials);
-      if (problem) return Response.json({ error: problem }, { status: 400 });
+      // A setup page opened before the fields were retired can still submit
+      // them. Saving them silently would look like a successful save while
+      // nothing is stored; say they are gone instead.
+      // Empty strings / null are "not filled in" — an old page may still send
+      // them for an untouched field. Anything else (a real value, or a
+      // non-text value such as an array) is rejected before it reaches the DB.
+      const retired = ['monthlyCu', 'resetDay'].filter((key) => {
+        const value = bodyCredentials?.[key] as unknown;
+        if (value === undefined || value === null) return false;
+        if (typeof value === 'string') return value.trim() !== '';
+        return true;
+      });
+      if (retired.length > 0) {
+        return Response.json(
+          {
+            error:
+              'Colab 的每月 CU 额度和重置日已停用：Colab 没有固定重置日，只显示实时余额。请刷新页面后重试',
+          },
+          { status: 400 },
+        );
+      }
     }
   }
 

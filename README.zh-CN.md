@@ -111,7 +111,7 @@ claude mcp add quota-watch --transport http https://<公网IP>:3737/mcp \
 | Antigravity | 5h + weekly Gemini 池、5h + weekly Claude+GPT 池 | 读本地运行中 IDE 的 language server(Connect RPC,免凭证;IDE 2.35.1 起令牌经进程环境变量传递),走 `RetrieveUserQuotaSummary`——与 IDE 自己的配额界面同源。IDE 关闭或掉登录时没有可信读数,渠道会如实说明:旧的云端接口如今只返回占位数据,已拒用 |
 | Grok | 月度 credits | 复用 `grok login` / cliproxyapi 共享的 xAI OAuth 存储(`~/.cli-proxy-api/xai-*.json`),自动刷新 |
 | Command Code | 5h session、7d weekly、1mo monthly(credits) | GOAT/Pro/Max 计划 API key（`user_…`）;每轮轮询实时读取 `~/.shell_env` 的 `$COMMANDCODE_API_KEY`（DB 值仅回退） |
-| Google Colab | Compute Units (CU) 余额(+ 可选月度 CU 进度条、重置日倒计时、运行中实例数与每小时消耗速率) | 复用官方 `colab` CLI（`google-colab-cli`），直接跑 `colab --auth oauth2 usage`，由官方 CLI 自己负责钥匙串读写、续期与查询 |
+| Google Colab | Compute Units (CU) 余额(+ 运行中实例数与每小时消耗速率) | 复用官方 `colab` CLI（`google-colab-cli`），直接跑 `colab --auth oauth2 usage`，由官方 CLI 自己负责钥匙串读写、续期与查询 |
 | Dreamina | 积分余额(+ VIP 档位) | 复用官方 `dreamina` CLI 自己的 OAuth 登录态——积分 API 带请求签名,只有二进制能签,适配器跑 `dreamina user_credit` |
 | LibTV | 每期会员积分(1mo,带重置时间)+ 赠送积分(生成优先扣这个池子)+ 账户总可用积分 | 复用官方 `libtv` CLI 的登录态(`~/.libtv/credentials.json`,或 `$LIBTV_TOKEN`——与 CLI 的优先级一致)。CLI 本身不报积分,适配器用这份登录态直接调 LibTV 自己的会员接口;接口无公开文档,对方改了需要跟着修。赠送积分接口不报总量——进度条按「会员额度之外的全部积分」推算;一旦账户里有充值积分就不再显示这条,不猜 |
 | DeepSeek | 账户余额(CNY/USD) | 按量付费 API key;每轮轮询实时读取 `~/.shell_env` 的 `$DEEPSEEK_API_KEY`（DB 值仅回退） |
