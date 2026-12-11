@@ -43,9 +43,11 @@ describe("QuotaDB", () => {
     provider: "openai",
     account: "main",
     windowName: "daily",
+    windowKind: "day",
     used: 50,
     total: 100,
     unit: "requests",
+    resetAt: null,
     ...overrides,
   });
 
@@ -263,8 +265,8 @@ describe("sortSnapshotsForDisplay", () => {
     expect(sortSnapshotsForDisplay(rows).map((r) => r.displayName)).toEqual([
       "Claude Code",
       "OpenAI Codex",
-      "GLM CN",
       "Antigravity",
+      "GLM CN",
       "Command Code",
       "OpenCode Go",
       "Grok",

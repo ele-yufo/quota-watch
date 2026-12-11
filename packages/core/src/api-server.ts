@@ -20,12 +20,11 @@ import { createServer, type Server } from "node:https";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { readFileSync } from "node:fs";
 import type { QuotaDB, PollState } from "./db.js";
-import { sortSnapshotsForDisplay, providerDisplayTier, withoutHiddenWindows } from "./db.js";
+import { sortSnapshotsForDisplay, sortProvidersForDisplay, withoutHiddenWindows } from "./db.js";
 import type { HiddenWindows } from "./config.js";
 import type { QuotaScheduler } from "./scheduler.js";
 import { sortWindowsByKind } from "./windows.js";
 import { isNetworkFailure } from "./providers/base.js";
-import { PROVIDER_AUTH_META } from "./auth/provider-meta.js";
 
 /** Read and JSON-parse a request body (capped), null on empty/oversize/invalid. */
 async function readJsonBody(req: IncomingMessage, maxBytes = 4096): Promise<unknown> {
@@ -134,20 +133,7 @@ export function buildQuotaResponse(
     arr.push(s);
     byPid.set(s.providerId, arr);
   }
-  // Same ordering contract as sortSnapshotsForDisplay: progress-bar providers
-  // first, balance-only providers last, no-snapshot providers trailing. Within
-  // a tier, displayPriority then name.
-  const priority = (type: string): number =>
-    PROVIDER_AUTH_META.find((m) => m.slug === type)?.displayPriority ?? 0;
-  return providers
-    .slice()
-    .sort(
-      (a, b) =>
-        providerDisplayTier(byPid.get(a.id) ?? []) - providerDisplayTier(byPid.get(b.id) ?? []) ||
-        priority(a.provider) - priority(b.provider) ||
-        a.displayName.localeCompare(b.displayName),
-    )
-    .map((p) => {
+  return sortProvidersForDisplay(providers, snapshots).map((p) => {
       const poll = db.getPollState(p.id);
       return {
     providerId: p.id,

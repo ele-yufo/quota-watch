@@ -119,7 +119,8 @@ export const PROVIDER_AUTH_META: ProviderAuthMeta[] = [
     slug: "antigravity",
     displayName: "Antigravity",
     authKind: "oauth-file",
-    displayPriority: -28,
+    // Ahead of GLM (-30): AGY is the daily driver; GLM sits behind it.
+    displayPriority: -31,
     cliLoginHint: "无需配置：打开 Antigravity 编辑器并保持登录，配额直接读编辑器本身",
   },
   {

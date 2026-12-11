@@ -197,6 +197,26 @@ describe('recommend_channel', () => {
     ]);
   });
 
+  it('get_quota_overview follows the same display order as the dashboard', async () => {
+    // Inserted in reverse of the intended display order: Claude (-50) →
+    // Antigravity (-31) → GLM (-30). DB insertion order must not leak out.
+    addProvider('glm-main', 'glm-cn', [{ name: 'session (5h)', kind: 'session', used: 10 }]);
+    addProvider('agy-main', 'antigravity', [{ name: 'Gemini (5h)', kind: 'session', used: 10 }]);
+    addProvider('claude-main', 'claude', [{ name: 'session (5h)', kind: 'session', used: 10 }]);
+
+    const overview = await call<Array<{ providerId: string }>>('get_quota_overview');
+    expect(overview.map((p) => p.providerId)).toEqual(['claude-main', 'agy-main', 'glm-main']);
+  });
+
+  it('orders channels with no reading yet by priority, like the dashboard', async () => {
+    // Both are tier 2 (no snapshots); priority must still beat the name sort.
+    addProvider('antigravity-main', 'antigravity', []);
+    addProvider('claude-main', 'claude', []);
+
+    const overview = await call<Array<{ providerId: string }>>('get_quota_overview');
+    expect(overview.map((p) => p.providerId)).toEqual(['claude-main', 'antigravity-main']);
+  });
+
   // ── Throttling is a wait, not a failure ──────────────────────────────
   //
   // Claude's usage endpoint throttles for up to an hour at a time. Reading

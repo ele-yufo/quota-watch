@@ -18,6 +18,7 @@ import {
   getProviderAuthMeta,
   loadAppConfig,
   withoutHiddenWindows,
+  sortProvidersForDisplay,
   type HiddenWindows,
 } from '@quota-watch/core';
 
@@ -109,8 +110,13 @@ export function createMcpServer(db: QuotaDB, hiddenWindows?: HiddenWindows): Mcp
       inputSchema: {},
     },
     async () => {
-      const providers = db.listProviders().filter((p) => p.enabled);
       const snapshots = withoutHiddenWindows(db.getLatestSnapshots(), hiddenWindows);
+      // Same provider order as the daemon API and web dashboard, including
+      // channels that have no reading yet.
+      const providers = sortProvidersForDisplay(
+        db.listProviders().filter((p) => p.enabled),
+        snapshots,
+      );
       const out = providers.map((p) => ({
         providerId: p.id,
         displayName: p.displayName,

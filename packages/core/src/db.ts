@@ -59,7 +59,8 @@ function liveWindowNames(value: unknown): Set<string> | null {
 // Progress-bar usage windows come first, PAYG balance rows sink to the bottom.
 // Within a tier: PROVIDER_AUTH_META displayPriority (lower first), then name —
 // the explicit -50..-10 chain pins the user's preferred order
-// (Claude → Codex → GLM → Kimi → Grok); unprioritized providers follow alphabetically.
+// (Claude → Codex → Antigravity → GLM → Kimi → Grok); unprioritized providers
+// follow alphabetically.
 // A NEGATIVE displayPriority overrides the balance sink: a pinned balance row
 // (Dreamina's VIP credits, -1) stays above the pay-as-you-go block instead of
 // dropping below every progress-bar provider.
@@ -92,6 +93,29 @@ export function providerDisplayTier(snaps: LatestSnapshot[]): number {
         s.windowKind === "balance" && (DISPLAY_PRIORITY.get(s.providerType) ?? 0) < 0,
     );
   return pinned || snaps.some((s) => s.windowKind !== "balance") ? 0 : 1;
+}
+
+/**
+ * Provider order shared by the daemon API, web dashboard and MCP overview:
+ * progress-bar channels first, balance-only next, no-reading channels last;
+ * within a tier displayPriority then display name.
+ */
+export function sortProvidersForDisplay(
+  providers: ProviderConfig[],
+  snapshots: LatestSnapshot[],
+): ProviderConfig[] {
+  const byPid = new Map<string, LatestSnapshot[]>();
+  for (const s of snapshots) {
+    const arr = byPid.get(s.providerId);
+    if (arr) arr.push(s);
+    else byPid.set(s.providerId, [s]);
+  }
+  return providers.slice().sort(
+    (a, b) =>
+      providerDisplayTier(byPid.get(a.id) ?? []) - providerDisplayTier(byPid.get(b.id) ?? []) ||
+      (DISPLAY_PRIORITY.get(a.provider) ?? 0) - (DISPLAY_PRIORITY.get(b.provider) ?? 0) ||
+      a.displayName.localeCompare(b.displayName),
+  );
 }
 
 /**
