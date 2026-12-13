@@ -4,7 +4,7 @@
  * which CLI file to scan, which credential key(s) api-key adapters read.
  */
 export type AuthKind = "oauth-file" | "api-key";
-export type ProviderCategory = "llm" | "diffusion";
+export type ProviderCategory = "llm" | "media";
 
 export interface CredentialField {
   /** key stored in ProviderConfig.credentials */
@@ -39,7 +39,7 @@ export interface ProviderAuthMeta {
   available?: boolean;
   /** display ranking across surfaces (lower = earlier); default 0 = alphabetical */
   displayPriority?: number;
-  /** Dashboard tab grouping: 'llm' (default) vs 'diffusion' (media generation & GPU compute). */
+  /** Dashboard tab grouping: 'llm' (default) vs 'media' (media generation & GPU compute). */
   category?: ProviderCategory;
   /**
    * false = the account's quota is NOT model-dispatch headroom (media
@@ -155,7 +155,7 @@ export const PROVIDER_AUTH_META: ProviderAuthMeta[] = [
     displayName: "Dreamina",
     authKind: "oauth-file",
     displayPriority: -1,
-    category: "diffusion",
+    category: "media",
     cliSource: "dreamina-cli",
     cliLoginHint: "登录一次官方 CLI：`dreamina login`（配额查询直接复用 CLI 登录态）",
   },
@@ -166,7 +166,7 @@ export const PROVIDER_AUTH_META: ProviderAuthMeta[] = [
     // Pinned above PAYG alongside Google Flow (-4), Colab (-3), LibTV (-2) and
     // Dreamina (-1): Suno music generation & monthly download credits via official MCP.
     displayPriority: -5,
-    category: "diffusion",
+    category: "media",
     dispatchable: false,
     nonDispatchReason: "not a model-dispatch channel — quota is Suno music generation & download credits",
     cliSource: "suno-mcp",
@@ -179,7 +179,7 @@ export const PROVIDER_AUTH_META: ProviderAuthMeta[] = [
     // Pinned above PAYG alongside Colab (-3), LibTV (-2) and Dreamina (-1):
     // FlowProxy video/image generation credits across managed Google accounts.
     displayPriority: -4,
-    category: "diffusion",
+    category: "media",
     dispatchable: false,
     nonDispatchReason: "not a model-dispatch channel — quota is Google Flow generation credits",
     cliSource: "flow-cli",
@@ -191,7 +191,7 @@ export const PROVIDER_AUTH_META: ProviderAuthMeta[] = [
     authKind: "oauth-file",
     // Pinned above PAYG alongside LibTV (-2) and Dreamina (-1): GPU/TPU CU balance.
     displayPriority: -3,
-    category: "diffusion",
+    category: "media",
     dispatchable: false,
     nonDispatchReason: "not a model-dispatch channel — quota is Colab compute units",
     cliSource: "colab-cli",
@@ -207,7 +207,7 @@ export const PROVIDER_AUTH_META: ProviderAuthMeta[] = [
     // Pinned with Dreamina (-1) above the pay-as-you-go block: membership
     // credits, not PAYG.
     displayPriority: -2,
-    category: "diffusion",
+    category: "media",
     dispatchable: false,
     cliSource: "libtv-cli",
     cliLoginHint:

@@ -7,9 +7,9 @@ import { ProviderRow } from "@/components/ProviderRow";
 import type { CardData, ProviderCategory } from "@/lib/types";
 import type { DashboardProps } from "./types";
 
-const TABS: Array<{ id: ProviderCategory; label: string }> = [
-  { id: "llm", label: "LLM" },
-  { id: "diffusion", label: "扩散模型" },
+const TABS: Array<{ id: ProviderCategory; label: string; kicker: string }> = [
+  { id: "llm", label: "LLM", kicker: "chat · coding · api" },
+  { id: "media", label: "Media & GPU", kicker: "video · image · audio · gpu" },
 ];
 
 /** True when a channel needs attention (dead login, collector failure, or <10% left). */
@@ -29,8 +29,8 @@ function cardNeedsAttention(card: CardData): boolean {
 
 /**
  * Magazine theme — the original editorial broadsheet: a masthead, two
- * broadsheet section tabs (LLM / 扩散模型), and a ruled list of provider rows
- * with ink bands. Text-forward.
+ * broadsheet section tabs (LLM / Media & GPU), and a ruled list of provider
+ * rows with ink bands. Text-forward.
  */
 export function MagazineDashboard({
   cards,
@@ -41,8 +41,10 @@ export function MagazineDashboard({
   onSelect,
 }: DashboardProps) {
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const activeTabMeta = TABS.find((t) => t.id === activeTab) ?? TABS[0]!;
   const visibleCards = cards.filter((c) => c.category === activeTab);
   const hasSnapshots = visibleCards.some((c) => c.windows.length > 0);
+  const showOfflineBanner = daemon !== null && !daemon.running && cards.length > 0;
 
   function handleTabKeyDown(e: React.KeyboardEvent, idx: number) {
     let nextIdx: number | null = null;
@@ -60,60 +62,67 @@ export function MagazineDashboard({
     <main className="max-w-[1100px] mx-auto px-4 sm:px-8 pt-20 sm:pt-16 pb-16">
       <Header cards={cards} daemon={daemon} updatedAt={updatedAt} />
 
-      {/* Broadsheet section tabs — LLM vs 扩散模型 */}
-      <nav
-        role="tablist"
-        aria-label="渠道分类"
-        className="flex items-end gap-6 border-b border-line mb-4"
-      >
-        {TABS.map((tab, idx) => {
-          const selected = tab.id === activeTab;
-          const group = cards.filter((c) => c.category === tab.id);
-          const alert = !selected && group.some(cardNeedsAttention);
-          return (
-            <button
-              key={tab.id}
-              ref={(el) => {
-                tabRefs.current[idx] = el;
-              }}
-              id={`tab-${tab.id}`}
-              type="button"
-              role="tab"
-              aria-selected={selected}
-              aria-controls={`panel-${tab.id}`}
-              tabIndex={selected ? 0 : -1}
-              onClick={() => onTabChange(tab.id)}
-              onKeyDown={(e) => handleTabKeyDown(e, idx)}
-              className={`relative flex items-baseline gap-2 pb-2.5 pt-1 -mb-px border-b-2 transition-colors cursor-pointer select-none focus:outline-none focus-visible:ring-1 focus-visible:ring-ink ${
-                selected
-                  ? "border-ink text-ink"
-                  : "border-transparent text-ink-3 hover:text-ink-2"
-              }`}
-            >
-              <span className="font-serif text-[15px] font-medium leading-none tracking-[0.01em]">
-                {tab.label}
-              </span>
-              <span
-                className={`font-mono text-[10px] tracking-[0.08em] tnum ${
-                  selected ? "text-ink-2" : "text-ink-4"
+      {/* Broadsheet section rail — docked directly under the 3px masthead rule */}
+      <div className="flex items-end justify-between gap-4 border-b border-line pt-3">
+        <nav
+          role="tablist"
+          aria-label="Channel categories"
+          className="flex items-end gap-7"
+        >
+          {TABS.map((tab, idx) => {
+            const selected = tab.id === activeTab;
+            const group = cards.filter((c) => c.category === tab.id);
+            const alert = !selected && group.some(cardNeedsAttention);
+            return (
+              <button
+                key={tab.id}
+                ref={(el) => {
+                  tabRefs.current[idx] = el;
+                }}
+                id={`tab-${tab.id}`}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                aria-controls={`panel-${tab.id}`}
+                tabIndex={selected ? 0 : -1}
+                onClick={() => onTabChange(tab.id)}
+                onKeyDown={(e) => handleTabKeyDown(e, idx)}
+                className={`group relative flex items-baseline gap-2 pt-1 pb-2.5 -mb-px border-b-2 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ink focus-visible:ring-offset-2 focus-visible:ring-offset-paper ${
+                  selected
+                    ? "border-ink text-ink"
+                    : "border-transparent text-ink-3 hover:text-ink-2"
                 }`}
               >
-                {group.length}
-              </span>
-              {alert && (
+                <span className="font-serif font-medium text-[15px] leading-[1.2] tracking-[-0.01em]">
+                  {tab.label}
+                </span>
                 <span
-                  className="w-1.5 h-1.5 rounded-full bg-vermillion self-center"
-                  title="该页签有渠道异常或余量不足"
-                  aria-label="有渠道需要关注"
-                />
-              )}
-            </button>
-          );
-        })}
-      </nav>
+                  className={`font-mono text-[10px] leading-none tracking-[0.06em] tnum transition-colors ${
+                    selected
+                      ? "text-ink-2"
+                      : "text-ink-4 group-hover:text-ink-3"
+                  }`}
+                >
+                  {group.length}
+                </span>
+                {alert && (
+                  <span
+                    className="w-1.5 h-1.5 rounded-full bg-vermillion self-center"
+                    title="该页签有渠道异常或余量不足"
+                    aria-label="有渠道需要关注"
+                  />
+                )}
+              </button>
+            );
+          })}
+        </nav>
+        <span className="hidden sm:block pb-2.5 font-mono text-[10px] leading-none tracking-[0.14em] uppercase text-ink-4 whitespace-nowrap">
+          {activeTabMeta.kicker}
+        </span>
+      </div>
 
-      {daemon !== null && !daemon.running && cards.length > 0 && (
-        <div className="border border-vermillion/50 bg-paper px-5 py-3 mb-4 flex items-baseline justify-between gap-4 flex-wrap">
+      {showOfflineBanner && (
+        <div className="border border-vermillion/50 bg-paper px-5 py-3 my-4 flex items-baseline justify-between gap-4 flex-wrap">
           <div>
             <span className="font-mono text-[10px] tracking-[0.16em] uppercase text-vermillion mr-3">
               daemon offline
@@ -134,13 +143,22 @@ export function MagazineDashboard({
         aria-labelledby={`tab-${activeTab}`}
       >
         {visibleCards.length > 0 ? (
-          <section aria-label="providers" className="border-t border-b border-line bg-paper">
+          <section
+            aria-label="providers"
+            className={`${
+              showOfflineBanner ? "border-t " : ""
+            }border-b border-line bg-paper [&>article:first-child]:border-t-0`}
+          >
             {visibleCards.map((c) => (
               <ProviderRow key={c.providerId} card={c} onOpen={onSelect} />
             ))}
           </section>
         ) : (
-          <div className="border-t border-b border-line bg-paper px-5 py-10 text-center">
+          <div
+            className={`${
+              showOfflineBanner ? "border-t " : ""
+            }border-b border-line bg-paper px-5 py-10 text-center`}
+          >
             <p className="font-serif italic text-[14px] text-ink-3">
               当前页签暂无已启用渠道
             </p>

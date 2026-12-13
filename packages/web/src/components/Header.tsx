@@ -21,7 +21,7 @@ export function Header({ cards, daemon, updatedAt }: HeaderProps) {
   const total = cards.length;
 
   return (
-    <header className="flex flex-wrap items-baseline gap-x-4 gap-y-1 pb-3 mb-4 border-b-[3px] border-ink">
+    <header className="flex flex-wrap items-baseline gap-x-4 gap-y-1 pb-3 border-b-[3px] border-ink">
       <h1 className="font-serif font-semibold text-[26px] leading-none tracking-[-0.02em] text-ink">
         quota<span className="text-vermillion">·</span>watch
       </h1>

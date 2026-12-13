@@ -74,7 +74,7 @@ export interface QuotaApiProvider {
   providerId: string;
   displayName: string;
   providerType: string;
-  /** Dashboard tab grouping ('llm' | 'diffusion') derived from PROVIDER_AUTH_META. */
+  /** Dashboard tab grouping ('llm' | 'media') derived from PROVIDER_AUTH_META. */
   category: ProviderCategory;
   /** Disabled providers are not polled — clients should not flag them stale. */
   enabled: boolean;

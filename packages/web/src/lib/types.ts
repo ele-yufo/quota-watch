@@ -8,7 +8,7 @@
 export type WindowKind = 'session' | 'day' | 'week' | 'month' | 'balance' | 'unknown';
 
 /** Mirror of core ProviderCategory — drives the dashboard tabs. */
-export type ProviderCategory = 'llm' | 'diffusion';
+export type ProviderCategory = 'llm' | 'media';
 
 /** Mirror of core WINDOW_KIND_ORDER — time-boxed windows first, a period-less
  *  usage pool next, a plain balance last. */

@@ -216,7 +216,7 @@ describe('daemon API server', () => {
     expect(body[0]!.windows.map((w) => w.windowName)).toEqual(['session (5h)', 'weekly (7d)']);
   });
 
-  it('GET /quota tags every provider with its dashboard category (llm vs diffusion)', async () => {
+  it('GET /quota tags every provider with its dashboard category (llm vs media)', async () => {
     db.upsertProvider({ ...PROVIDER, id: 'p-claude', provider: 'claude', displayName: 'Claude' });
     db.upsertProvider({ ...PROVIDER, id: 'p-flow', provider: 'flow', displayName: 'Google Flow' });
     db.upsertProvider({ ...PROVIDER, id: 'p-suno', provider: 'suno', displayName: 'Suno' });
@@ -232,15 +232,15 @@ describe('daemon API server', () => {
     const byId = new Map(body.map((p) => [p.providerId, p.category]));
     expect(byId.get('test-1')).toBe('llm'); // unknown slug defaults to llm
     expect(byId.get('p-claude')).toBe('llm');
-    expect(byId.get('p-flow')).toBe('diffusion');
-    expect(byId.get('p-suno')).toBe('diffusion');
-    expect(byId.get('p-libtv')).toBe('diffusion');
-    expect(byId.get('p-dreamina')).toBe('diffusion');
-    expect(byId.get('p-colab')).toBe('diffusion');
+    expect(byId.get('p-flow')).toBe('media');
+    expect(byId.get('p-suno')).toBe('media');
+    expect(byId.get('p-libtv')).toBe('media');
+    expect(byId.get('p-dreamina')).toBe('media');
+    expect(byId.get('p-colab')).toBe('media');
 
     // Every registered provider maps cleanly to one of the two dashboard tabs
     for (const meta of PROVIDER_AUTH_META) {
-      expect(['llm', 'diffusion']).toContain(getProviderCategory(meta.slug));
+      expect(['llm', 'media']).toContain(getProviderCategory(meta.slug));
     }
   });
 

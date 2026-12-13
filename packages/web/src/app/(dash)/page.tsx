@@ -31,7 +31,10 @@ const AUTO_POLL_KEY = "quota-watch.lastAutoPoll";
 const TAB_STORAGE_KEY = "quota-watch.tab";
 
 function parseTab(value: string | null): ProviderCategory | null {
-  return value === "llm" || value === "diffusion" ? value : null;
+  if (value === "llm") return "llm";
+  // Accept legacy "diffusion" slug from bookmarks / saved localStorage
+  if (value === "media" || value === "diffusion") return "media";
+  return null;
 }
 
 /** True when a poll on entry is due; records it so returns and reloads inside the gap don't poll again. */
@@ -81,11 +84,14 @@ async function loadCards(): Promise<CardData[]> {
       (a, b) =>
         (WINDOW_KIND_ORDER[a.windowKind] ?? 5) - (WINDOW_KIND_ORDER[b.windowKind] ?? 5),
     );
+    const rawCategory: string | undefined = p.category;
+    const category: ProviderCategory =
+      rawCategory === "media" || rawCategory === "diffusion" ? "media" : "llm";
     return {
       providerId: p.providerId,
       displayName: p.displayName,
       providerType: p.providerType,
-      category: p.category === "diffusion" ? "diffusion" : "llm",
+      category,
       enabled: p.enabled,
       windows,
       primary,
