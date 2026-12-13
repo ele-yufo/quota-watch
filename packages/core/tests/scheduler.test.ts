@@ -802,6 +802,58 @@ describe('QuotaScheduler', () => {
     scheduler.stop();
   });
 
+  it('polls a newly re-enabled provider immediately on reconcile instead of waiting another interval', async () => {
+    const p1 = makeProviderConfig({ id: 'p1', enabled: true });
+    const p2 = makeProviderConfig({ id: 'p2', enabled: false });
+    const providers = [p1, p2];
+    const adapter = makeMockAdapter([makeQuota(50)]);
+    const fetchSpy = vi.spyOn(adapter, 'fetchQuota');
+    const registry = makeMockRegistry(adapter);
+    const db = makeMockDb(providers);
+
+    const scheduler = new QuotaScheduler({ registry, db, baseIntervalMs: 15_000 });
+    scheduler.start();
+
+    // Re-enable p2 out-of-band (e.g. CLI) — reconcile should fetch p2 on the
+    // reconcile tick itself instead of waiting an extra 15s (or 5m floor).
+    p2.enabled = true;
+    await vi.advanceTimersByTimeAsync(30_000);
+    const p2CallsAtReconcile = fetchSpy.mock.calls.filter(
+      (c) => (c[0] as ProviderConfig).id === 'p2',
+    ).length;
+    expect(p2CallsAtReconcile).toBe(1);
+
+    scheduler.stop();
+  });
+
+  it('pollNow(id) reconciles and schedules a newly re-enabled provider before the 30s tick', async () => {
+    const p1 = makeProviderConfig({ id: 'p1', enabled: true });
+    const p2 = makeProviderConfig({ id: 'p2', enabled: false });
+    const providers = [p1, p2];
+    const adapter = makeMockAdapter([makeQuota(50)]);
+    const fetchSpy = vi.spyOn(adapter, 'fetchQuota');
+    const registry = makeMockRegistry(adapter);
+    const db = makeMockDb(providers);
+
+    const scheduler = new QuotaScheduler({ registry, db, baseIntervalMs: 5_000 });
+    scheduler.start();
+
+    // Web UI flips enabled=true and immediately hits POST /poll?provider=p2
+    p2.enabled = true;
+    await scheduler.pollNow('p2');
+    expect(
+      fetchSpy.mock.calls.filter((c) => (c[0] as ProviderConfig).id === 'p2').length,
+    ).toBe(1);
+
+    // Ongoing interval for p2 is already live (no 30s wait for reconcile)
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(
+      fetchSpy.mock.calls.filter((c) => (c[0] as ProviderConfig).id === 'p2').length,
+    ).toBe(2);
+
+    scheduler.stop();
+  });
+
   it('stops polling a provider removed from the DB', async () => {
     const providers = [makeProviderConfig({ id: 'p1' })];
     const adapter = makeMockAdapter([makeQuota(50)]);

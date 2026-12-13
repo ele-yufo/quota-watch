@@ -195,6 +195,40 @@ describe('daemon API server', () => {
     expect((await res.json()).polled).toBe('test-1');
   });
 
+  it('POST /poll?provider=x refreshes a newly re-enabled provider immediately', async () => {
+    // Seed a stale pre-pause snapshot (0% remaining) while the provider is paused
+    db.upsertProvider({ ...PROVIDER, id: 'p-paused', displayName: 'Paused', enabled: false });
+    db.insertSnapshot(
+      {
+        timestamp: '2026-12-10T00:00:00.000Z',
+        provider: 'fake',
+        account: 'p-paused',
+        windowName: 'session (5h)',
+        windowKind: 'session',
+        used: 100,
+        total: 100,
+        unit: 'percent',
+        resetAt: null,
+      },
+      'p-paused',
+    );
+    scheduler.start();
+    await listen(null);
+
+    // Re-enable in DB and poke /poll?provider=p-paused (exact web PATCH flow)
+    db.upsertProvider({ ...PROVIDER, id: 'p-paused', displayName: 'Paused', enabled: true });
+    const poll = await api('/poll?provider=p-paused', { method: 'POST' });
+    expect(poll.status).toBe(200);
+
+    const body = (await (await api('/quota')).json()) as Array<{
+      providerId: string;
+      windows: Array<{ windowName: string; remainingPct: number }>;
+    }>;
+    const paused = body.find((p) => p.providerId === 'p-paused');
+    const session = paused?.windows.find((w) => w.windowName === 'session (5h)');
+    expect(session?.remainingPct).toBe(90); // refreshed from fakeAdapter (10% used)
+  });
+
   it('GET /quota leaves out a window the app config hides — and only that one', async () => {
     await listen(null, { fake: ['weekly (7d)'] });
     await api('/poll', { method: 'POST' });

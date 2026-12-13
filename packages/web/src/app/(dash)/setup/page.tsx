@@ -278,7 +278,7 @@ export default function SetupPage() {
                             : "text-ochre border-ochre/50 hover:bg-ochre/10"
                         }`}
                       >
-                        {cfg.enabled ? "on" : "off"}
+                        {busy === cfg.id ? "…" : cfg.enabled ? "on" : "off"}
                       </button>
                       <button
                         onClick={() => remove(cfg.id)}

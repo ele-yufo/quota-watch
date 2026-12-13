@@ -4,14 +4,40 @@ import {
   getProviderAuthMeta,
   resolveOpenCodeGoCredentials,
   readShellEnvVar,
+  loadAppConfig,
+  type ProviderConfig,
 } from '@quota-watch/core';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { type NextRequest } from 'next/server';
+import { fetchDaemon } from '@/lib/daemon-fetch';
 import { requireSession } from '@/lib/session';
 
 const DB_PATH = join(homedir(), '.quota-watch', 'data.db');
+
+/**
+ * Best-effort poke to the running daemon so a newly connected or re-enabled
+ * channel is reconciled and polled immediately instead of showing a pre-pause
+ * stale snapshot (or "等待采集") for up to 30s + one poll interval.
+ * Never fails the provider write when the daemon is offline or slow.
+ */
+async function triggerDaemonPoll(providerId: string): Promise<void> {
+  try {
+    const config = loadAppConfig();
+    await fetchDaemon(
+      config.api.port,
+      `/poll?provider=${encodeURIComponent(providerId)}`,
+      {
+        method: 'POST',
+        token: config.api.token,
+        timeoutMs: 8_000,
+      },
+    );
+  } catch {
+    /* daemon offline or config unreadable — scheduler reconcile will pick it up */
+  }
+}
 
 /** Open the DB as JSON-500 on failure — a raw throw renders an HTML error page. */
 function openDb(): QuotaDB | Response {
@@ -143,25 +169,31 @@ export async function POST(request: NextRequest) {
   };
   const db = openDb();
   if (db instanceof Response) return db;
+  let saved: ProviderConfig = config;
+  let status = 201;
   try {
     const existing = db.listProviders().find((p) => p.provider === slug);
     if (existing) {
       // re-configuring: update credentials in place (don't 409 — that stranded
       // users who re-typed a key, since the old row stayed with stale creds)
-      const updated = {
+      saved = {
         ...existing,
         displayName: displayName || existing.displayName,
         credentials,
         updatedAt: new Date().toISOString(),
       };
-      db.upsertProvider(updated);
-      return Response.json({ ...updated, credentials: undefined }, { status: 200 });
+      status = 200;
+      db.upsertProvider(saved);
+    } else {
+      db.upsertProvider(config);
     }
-    db.upsertProvider(config);
-    return Response.json({ ...config, credentials: undefined }, { status: 201 });
   } finally {
     db.close();
   }
+  if (saved.enabled) {
+    await triggerDaemonPoll(saved.id);
+  }
+  return Response.json({ ...saved, credentials: undefined }, { status });
 }
 
 /** DELETE — remove a provider by id. */
@@ -211,8 +243,13 @@ export async function PATCH(request: NextRequest) {
     const existing = db.getProvider(id);
     if (!existing) return Response.json({ error: 'not found' }, { status: 404 });
     db.upsertProvider({ ...existing, enabled, updatedAt: new Date().toISOString() });
-    return Response.json({ ok: true, enabled });
   } finally {
     db.close();
   }
+  // Re-enabling a previously paused channel should pull a fresh reading right
+  // away rather than serving its pre-pause snapshot until the next reconcile.
+  if (enabled) {
+    await triggerDaemonPoll(id);
+  }
+  return Response.json({ ok: true, enabled });
 }

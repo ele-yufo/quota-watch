@@ -106,7 +106,7 @@ export class QuotaScheduler {
     // wasted calls against rate-limited upstreams).
     this.reconcileTimer = setInterval(() => {
       try {
-        this.reconcileProviders();
+        this.reconcileProviders({ pollAdded: true });
       } catch {
         /* DB hiccup — retry next tick */
       }
@@ -133,7 +133,7 @@ export class QuotaScheduler {
   }
 
   /** Re-sync scheduled polls with the DB: schedule new/enabled, drop removed/disabled. */
-  reconcileProviders(): void {
+  reconcileProviders(opts: { pollAdded?: boolean } = {}): void {
     if (!this.running) return;
     const wanted = new Set(
       this.config.db.listProviders().filter((p) => p.enabled).map((p) => p.id),
@@ -145,7 +145,23 @@ export class QuotaScheduler {
         this.states.delete(id);
       }
     }
-    for (const id of wanted) this.scheduleProvider(id);
+    const added: string[] = [];
+    for (const id of wanted) {
+      if (!this.states.has(id)) {
+        this.scheduleProvider(id);
+        added.push(id);
+      }
+    }
+    // Providers newly added or re-enabled out-of-band (CLI, direct DB edit)
+    // should fetch a fresh reading right away instead of showing a pre-pause
+    // stale snapshot for another full interval (up to 5m for floored adapters).
+    if (opts.pollAdded) {
+      for (const id of added) {
+        void this.pollProvider(id, { forced: true }).then((polled) => {
+          if (polled) this.restartInterval(id);
+        });
+      }
+    }
   }
 
   isRunning(): boolean {
@@ -159,6 +175,10 @@ export class QuotaScheduler {
    * that — see restartInterval).
    */
   async pollNow(providerId?: string): Promise<void> {
+    // Sync schedule first so a provider just added/re-enabled in SQLite gets
+    // registered in `states` before this poll runs (allowing restartInterval,
+    // adaptive cadence, and network-recovery retries to take effect immediately).
+    if (this.running) this.reconcileProviders();
     if (providerId) {
       if (await this.pollProvider(providerId, { forced: true })) this.restartInterval(providerId);
       return;
