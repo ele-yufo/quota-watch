@@ -148,35 +148,25 @@ export const PROVIDER_AUTH_META: ProviderAuthMeta[] = [
     ],
   },
   {
-    // Official dreamina CLI: the credit API needs request signing only the
-    // binary implements, so the adapter shells out to `dreamina user_credit`
-    // and reuses the CLI's own OAuth login state (no credential fields).
-    slug: "dreamina",
-    displayName: "Dreamina",
+    // Official libtv CLI's login (credentials.json). The CLI exposes no credit
+    // figure, so the adapter calls LibTV's own member endpoints with that
+    // login (no credential fields).
+    slug: "libtv",
+    displayName: "LibTV",
     authKind: "oauth-file",
-    displayPriority: -1,
-    category: "media",
-    cliSource: "dreamina-cli",
-    cliLoginHint: "登录一次官方 CLI：`dreamina login`（配额查询直接复用 CLI 登录态）",
-  },
-  {
-    slug: "suno",
-    displayName: "Suno",
-    authKind: "oauth-file",
-    // Pinned above PAYG alongside Google Flow (-4), Colab (-3), LibTV (-2) and
-    // Dreamina (-1): Suno music generation & monthly download credits via official MCP.
+    // Media & GPU display order (pinned above PAYG):
+    // LibTV (-5) → Google Flow (-4) → Dreamina (-3) → Google Colab (-2) → Suno (-1).
     displayPriority: -5,
     category: "media",
     dispatchable: false,
-    nonDispatchReason: "not a model-dispatch channel — quota is Suno music generation & download credits",
-    cliSource: "suno-mcp",
-    cliLoginHint: "在 Claude Code 执行 `/mcp` 登录一次官方 Suno MCP（https://api.suno.com/mcp）",
+    cliSource: "libtv-cli",
+    cliLoginHint:
+      "登录一次官方 CLI：`libtv login web`（配额查询直接复用 CLI 登录态）",
   },
   {
     slug: "flow",
     displayName: "Google Flow",
     authKind: "oauth-file",
-    // Pinned above PAYG alongside Colab (-3), LibTV (-2) and Dreamina (-1):
     // FlowProxy video/image generation credits across managed Google accounts.
     displayPriority: -4,
     category: "media",
@@ -186,11 +176,23 @@ export const PROVIDER_AUTH_META: ProviderAuthMeta[] = [
     cliLoginHint: "安装并配置 `flow` CLI（~/.local/bin/flow + ~/.shell_env 中的 FLOWPROXY_API_KEY）",
   },
   {
+    // Official dreamina CLI: the credit API needs request signing only the
+    // binary implements, so the adapter shells out to `dreamina user_credit`
+    // and reuses the CLI's own OAuth login state (no credential fields).
+    slug: "dreamina",
+    displayName: "Dreamina",
+    authKind: "oauth-file",
+    displayPriority: -3,
+    category: "media",
+    cliSource: "dreamina-cli",
+    cliLoginHint: "登录一次官方 CLI：`dreamina login`（配额查询直接复用 CLI 登录态）",
+  },
+  {
     slug: "colab",
     displayName: "Google Colab",
     authKind: "oauth-file",
-    // Pinned above PAYG alongside LibTV (-2) and Dreamina (-1): GPU/TPU CU balance.
-    displayPriority: -3,
+    // GPU/TPU CU balance.
+    displayPriority: -2,
     category: "media",
     dispatchable: false,
     nonDispatchReason: "not a model-dispatch channel — quota is Colab compute units",
@@ -198,20 +200,16 @@ export const PROVIDER_AUTH_META: ProviderAuthMeta[] = [
     cliLoginHint: "登录一次官方 CLI：`colab usage`（自动复用本机 OAuth 凭据）",
   },
   {
-    // Official libtv CLI's login (credentials.json). The CLI exposes no credit
-    // figure, so the adapter calls LibTV's own member endpoints with that
-    // login (no credential fields).
-    slug: "libtv",
-    displayName: "LibTV",
+    slug: "suno",
+    displayName: "Suno",
     authKind: "oauth-file",
-    // Pinned with Dreamina (-1) above the pay-as-you-go block: membership
-    // credits, not PAYG.
-    displayPriority: -2,
+    // Suno music generation & monthly download credits via official MCP.
+    displayPriority: -1,
     category: "media",
     dispatchable: false,
-    cliSource: "libtv-cli",
-    cliLoginHint:
-      "登录一次官方 CLI：`libtv login web`（配额查询直接复用 CLI 登录态）",
+    nonDispatchReason: "not a model-dispatch channel — quota is Suno music generation & download credits",
+    cliSource: "suno-mcp",
+    cliLoginHint: "在 Claude Code 执行 `/mcp` 登录一次官方 Suno MCP（https://api.suno.com/mcp）",
   },
   {
     slug: "deepseek",

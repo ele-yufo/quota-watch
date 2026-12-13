@@ -273,11 +273,11 @@ describe("sortSnapshotsForDisplay", () => {
       "OpenCode Go",
       "Grok",
       "Kimi",
-      "Suno",
-      "Google Flow",
-      "Google Colab",
       "LibTV",
+      "Google Flow",
       "Dreamina",
+      "Google Colab",
+      "Suno",
       "AIHubMix",
     ]);
   });
@@ -306,7 +306,7 @@ describe("sortSnapshotsForDisplay", () => {
     expect(providerDisplayTier([])).toBe(2);
     expect(providerDisplayTier([row("aihubmix", "AIHubMix", "balance")])).toBe(1);
     expect(providerDisplayTier([row("dreamina", "Dreamina", "balance")])).toBe(0);
-    // Suno (-5), Flow (-4), Colab (-3), LibTV (-2) are pinned the same way, ahead of Dreamina
+    // LibTV (-5), Flow (-4), Dreamina (-3), Colab (-2), Suno (-1) are pinned above PAYG
     expect(providerDisplayTier([row("suno", "Suno", "balance")])).toBe(0);
     expect(providerDisplayTier([row("flow", "Google Flow", "balance")])).toBe(0);
     expect(providerDisplayTier([row("libtv", "LibTV", "balance")])).toBe(0);
