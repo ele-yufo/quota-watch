@@ -34,7 +34,7 @@ shows you — everywhere you look — exactly how much is left and when it reset
 - ⚡ **Near-realtime** — ~10 s when usage is moving, backing off when idle. GLM tips over its cap and you see it in seconds, not half an hour.
 - 🧭 **One unified model** — every quota window carries a *kind* (session · day · week · month · balance), so `5h`, `7d` and `1mo` always read the same order across every surface.
 - 🔀 **Per-provider on/off switch** — pause a subscription and it stops polling *and* disappears from the dashboard; resume it any time from the setup page.
-- 🎨 **A single Magazine dashboard** — editorial broadsheet layout; one deliberate design, no theme switcher.
+- 🎨 **A single Magazine dashboard** — editorial broadsheet layout split into **LLM** and **Diffusion** tabs; one deliberate design, no theme switcher.
 - 🤖 **MCP server** — agents query quota state and get headroom-ranked channel recommendations over stdio or HTTPS.
 - 🔒 **Local-first & private** — SQLite on your machine; credentials are used only to call each provider's own API and are never uploaded anywhere.
 

@@ -1,24 +1,116 @@
 "use client";
 
+import Link from "next/link";
+import { useRef } from "react";
 import { Header } from "@/components/Header";
 import { ProviderRow } from "@/components/ProviderRow";
+import type { CardData, ProviderCategory } from "@/lib/types";
 import type { DashboardProps } from "./types";
 
+const TABS: Array<{ id: ProviderCategory; label: string }> = [
+  { id: "llm", label: "LLM" },
+  { id: "diffusion", label: "扩散模型" },
+];
+
+/** True when a channel needs attention (dead login, collector failure, or <10% left). */
+function cardNeedsAttention(card: CardData): boolean {
+  if (card.poll?.lastStatus === "auth_expired") return true;
+  if (
+    card.poll &&
+    card.poll.lastStatus !== "ok" &&
+    card.poll.lastStatus !== "rate_limited" &&
+    !card.poll.network
+  ) {
+    return true;
+  }
+  if (card.primary && card.primary.remainingPct < 10) return true;
+  return false;
+}
+
 /**
- * Magazine theme — the original editorial broadsheet: a masthead and a ruled
- * list of provider rows with ink bands. Text-forward.
+ * Magazine theme — the original editorial broadsheet: a masthead, two
+ * broadsheet section tabs (LLM / 扩散模型), and a ruled list of provider rows
+ * with ink bands. Text-forward.
  */
 export function MagazineDashboard({
   cards,
   daemon,
   updatedAt,
+  activeTab,
+  onTabChange,
   onSelect,
 }: DashboardProps) {
-  const hasSnapshots = cards.some((c) => c.windows.length > 0);
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const visibleCards = cards.filter((c) => c.category === activeTab);
+  const hasSnapshots = visibleCards.some((c) => c.windows.length > 0);
+
+  function handleTabKeyDown(e: React.KeyboardEvent, idx: number) {
+    let nextIdx: number | null = null;
+    if (e.key === "ArrowRight") nextIdx = (idx + 1) % TABS.length;
+    else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + TABS.length) % TABS.length;
+    else if (e.key === "Home") nextIdx = 0;
+    else if (e.key === "End") nextIdx = TABS.length - 1;
+    if (nextIdx === null) return;
+    e.preventDefault();
+    onTabChange(TABS[nextIdx]!.id);
+    tabRefs.current[nextIdx]?.focus();
+  }
 
   return (
     <main className="max-w-[1100px] mx-auto px-4 sm:px-8 pt-20 sm:pt-16 pb-16">
       <Header cards={cards} daemon={daemon} updatedAt={updatedAt} />
+
+      {/* Broadsheet section tabs — LLM vs 扩散模型 */}
+      <nav
+        role="tablist"
+        aria-label="渠道分类"
+        className="flex items-end gap-6 border-b border-line mb-4"
+      >
+        {TABS.map((tab, idx) => {
+          const selected = tab.id === activeTab;
+          const group = cards.filter((c) => c.category === tab.id);
+          const alert = !selected && group.some(cardNeedsAttention);
+          return (
+            <button
+              key={tab.id}
+              ref={(el) => {
+                tabRefs.current[idx] = el;
+              }}
+              id={`tab-${tab.id}`}
+              type="button"
+              role="tab"
+              aria-selected={selected}
+              aria-controls={`panel-${tab.id}`}
+              tabIndex={selected ? 0 : -1}
+              onClick={() => onTabChange(tab.id)}
+              onKeyDown={(e) => handleTabKeyDown(e, idx)}
+              className={`relative flex items-baseline gap-2 pb-2.5 pt-1 -mb-px border-b-2 transition-colors cursor-pointer select-none focus:outline-none focus-visible:ring-1 focus-visible:ring-ink ${
+                selected
+                  ? "border-ink text-ink"
+                  : "border-transparent text-ink-3 hover:text-ink-2"
+              }`}
+            >
+              <span className="font-serif text-[15px] font-medium leading-none tracking-[0.01em]">
+                {tab.label}
+              </span>
+              <span
+                className={`font-mono text-[10px] tracking-[0.08em] tnum ${
+                  selected ? "text-ink-2" : "text-ink-4"
+                }`}
+              >
+                {group.length}
+              </span>
+              {alert && (
+                <span
+                  className="w-1.5 h-1.5 rounded-full bg-vermillion self-center"
+                  title="该页签有渠道异常或余量不足"
+                  aria-label="有渠道需要关注"
+                />
+              )}
+            </button>
+          );
+        })}
+      </nav>
 
       {daemon !== null && !daemon.running && cards.length > 0 && (
         <div className="border border-vermillion/50 bg-paper px-5 py-3 mb-4 flex items-baseline justify-between gap-4 flex-wrap">
@@ -36,13 +128,32 @@ export function MagazineDashboard({
         </div>
       )}
 
-      <section aria-label="providers" className="border-t border-b border-line bg-paper">
-        {cards.map((c) => (
-          <ProviderRow key={c.providerId} card={c} onOpen={onSelect} />
-        ))}
-      </section>
+      <div
+        role="tabpanel"
+        id={`panel-${activeTab}`}
+        aria-labelledby={`tab-${activeTab}`}
+      >
+        {visibleCards.length > 0 ? (
+          <section aria-label="providers" className="border-t border-b border-line bg-paper">
+            {visibleCards.map((c) => (
+              <ProviderRow key={c.providerId} card={c} onOpen={onSelect} />
+            ))}
+          </section>
+        ) : (
+          <div className="border-t border-b border-line bg-paper px-5 py-10 text-center">
+            <p className="font-serif italic text-[14px] text-ink-3">
+              当前页签暂无已启用渠道
+            </p>
+            <p className="font-mono text-[11px] text-ink-4 mt-2">
+              <Link href="/setup" className="underline hover:text-ink">
+                前往 setup 开启或添加 →
+              </Link>
+            </p>
+          </div>
+        )}
+      </div>
 
-      {cards.length > 0 && !hasSnapshots && daemon?.running && (
+      {visibleCards.length > 0 && !hasSnapshots && daemon?.running && (
         <p className="font-serif italic text-[13px] text-ink-3 text-center mt-6">
           daemon 已运行，等待第一轮采集（约 10 秒）…
         </p>

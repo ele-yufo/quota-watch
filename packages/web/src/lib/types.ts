@@ -7,6 +7,9 @@
 /** Mirror of core WindowKind. */
 export type WindowKind = 'session' | 'day' | 'week' | 'month' | 'balance' | 'unknown';
 
+/** Mirror of core ProviderCategory — drives the dashboard tabs. */
+export type ProviderCategory = 'llm' | 'diffusion';
+
 /** Mirror of core WINDOW_KIND_ORDER — time-boxed windows first, a period-less
  *  usage pool next, a plain balance last. */
 export const WINDOW_KIND_ORDER: Record<WindowKind, number> = {
@@ -68,6 +71,7 @@ export interface QuotaApiProvider {
   providerId: string;
   displayName: string;
   providerType: string;
+  category?: ProviderCategory;
   enabled: boolean;
   poll: PollState | null;
   windows: LatestSnapshot[];
@@ -91,6 +95,7 @@ export interface CardData {
   providerId: string;
   displayName: string;
   providerType: string;
+  category: ProviderCategory;
   enabled: boolean;
   windows: LatestSnapshot[];
   /** Live poll health — null before the first poll. */

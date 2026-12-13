@@ -25,6 +25,7 @@ import type { HiddenWindows } from "./config.js";
 import type { QuotaScheduler } from "./scheduler.js";
 import { sortWindowsByKind } from "./windows.js";
 import { isNetworkFailure } from "./providers/base.js";
+import { getProviderCategory, type ProviderCategory } from "./auth/provider-meta.js";
 
 /** Read and JSON-parse a request body (capped), null on empty/oversize/invalid. */
 async function readJsonBody(req: IncomingMessage, maxBytes = 4096): Promise<unknown> {
@@ -73,6 +74,8 @@ export interface QuotaApiProvider {
   providerId: string;
   displayName: string;
   providerType: string;
+  /** Dashboard tab grouping ('llm' | 'diffusion') derived from PROVIDER_AUTH_META. */
+  category: ProviderCategory;
   /** Disabled providers are not polled — clients should not flag them stale. */
   enabled: boolean;
   /**
@@ -139,6 +142,7 @@ export function buildQuotaResponse(
     providerId: p.id,
     displayName: p.displayName,
     providerType: p.provider,
+    category: getProviderCategory(p.provider),
     enabled: p.enabled,
     poll:
       poll && poll.lastError && isNetworkFailure(poll.lastError)

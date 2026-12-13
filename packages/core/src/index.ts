@@ -47,7 +47,9 @@ export { refreshAndPersist, type RefreshedTokens } from './auth/refresh.js';
 export {
   PROVIDER_AUTH_META,
   getProviderAuthMeta,
+  getProviderCategory,
   type ProviderAuthMeta,
+  type ProviderCategory,
   type AuthKind,
   type CredentialField,
 } from './auth/provider-meta.js';

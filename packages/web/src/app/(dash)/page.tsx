@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { CardData, DaemonStatus, QuotaApiProvider } from "@/lib/types";
+import type { CardData, DaemonStatus, ProviderCategory, QuotaApiProvider } from "@/lib/types";
 import { WINDOW_KIND_ORDER } from "@/lib/types";
 import { MagazineDashboard } from "@/components/dashboards/MagazineDashboard";
 import { ControlDock } from "@/components/ControlDock";
@@ -28,6 +28,11 @@ const FETCH_TIMEOUT_MS = 15_000;
 // per-provider floors still protect rate-limited upstreams.
 const AUTO_POLL_MIN_GAP_MS = 60_000;
 const AUTO_POLL_KEY = "quota-watch.lastAutoPoll";
+const TAB_STORAGE_KEY = "quota-watch.tab";
+
+function parseTab(value: string | null): ProviderCategory | null {
+  return value === "llm" || value === "diffusion" ? value : null;
+}
 
 /** True when a poll on entry is due; records it so returns and reloads inside the gap don't poll again. */
 function claimAutoPoll(now: number = Date.now()): boolean {
@@ -80,6 +85,7 @@ async function loadCards(): Promise<CardData[]> {
       providerId: p.providerId,
       displayName: p.displayName,
       providerType: p.providerType,
+      category: p.category === "diffusion" ? "diffusion" : "llm",
       enabled: p.enabled,
       windows,
       primary,
@@ -106,6 +112,7 @@ export default function Page() {
   const [polling, setPolling] = useState(false);
   const [selected, setSelected] = useState<CardData | null>(null);
   const [pollFailed, setPollFailed] = useState(false);
+  const [activeTab, setActiveTab] = useState<ProviderCategory>("llm");
   const running = useRef(false);
   const rerunQueued = useRef(false);
   const refreshRef = useRef<(() => Promise<void>) | undefined>(undefined);
@@ -142,6 +149,37 @@ export default function Page() {
   useEffect(() => {
     refreshRef.current = refresh;
   }, [refresh]);
+
+  // Restore saved tab choice after mount (URL ?tab= wins over localStorage).
+  useEffect(() => {
+    const fromUrl = parseTab(new URLSearchParams(window.location.search).get("tab"));
+    if (fromUrl) {
+      setActiveTab(fromUrl);
+      return;
+    }
+    try {
+      const stored = parseTab(localStorage.getItem(TAB_STORAGE_KEY));
+      if (stored) setActiveTab(stored);
+    } catch {
+      /* storage unavailable */
+    }
+  }, []);
+
+  const handleTabChange = useCallback((next: ProviderCategory) => {
+    setActiveTab(next);
+    try {
+      localStorage.setItem(TAB_STORAGE_KEY, next);
+    } catch {
+      /* private mode — session-only */
+    }
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.set("tab", next);
+      window.history.replaceState(null, "", url.toString());
+    } catch {
+      /* best effort */
+    }
+  }, []);
 
   const pollNow = useCallback(
     async () => {
@@ -218,6 +256,8 @@ export default function Page() {
           daemon={daemon}
           updatedAt={updatedAt}
           polling={polling}
+          activeTab={activeTab}
+          onTabChange={handleTabChange}
           onPollNow={pollNow}
           onSelect={setSelected}
         />

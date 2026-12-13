@@ -10,6 +10,7 @@ import { QuotaDB } from '../src/db.js';
 import { QuotaScheduler } from '../src/scheduler.js';
 import { ProviderRegistry } from '../src/providers/registry.js';
 import { startApiServer } from '../src/api-server.js';
+import { getProviderCategory, PROVIDER_AUTH_META } from '../src/auth/provider-meta.js';
 import { quotaOk, percentWindow } from '../src/providers/base.js';
 import type { ProviderConfig } from '../src/types.js';
 
@@ -213,6 +214,34 @@ describe('daemon API server', () => {
       windows: Array<{ windowName: string }>;
     }>;
     expect(body[0]!.windows.map((w) => w.windowName)).toEqual(['session (5h)', 'weekly (7d)']);
+  });
+
+  it('GET /quota tags every provider with its dashboard category (llm vs diffusion)', async () => {
+    db.upsertProvider({ ...PROVIDER, id: 'p-claude', provider: 'claude', displayName: 'Claude' });
+    db.upsertProvider({ ...PROVIDER, id: 'p-flow', provider: 'flow', displayName: 'Google Flow' });
+    db.upsertProvider({ ...PROVIDER, id: 'p-suno', provider: 'suno', displayName: 'Suno' });
+    db.upsertProvider({ ...PROVIDER, id: 'p-libtv', provider: 'libtv', displayName: 'LibTV' });
+    db.upsertProvider({ ...PROVIDER, id: 'p-dreamina', provider: 'dreamina', displayName: 'Dreamina' });
+    db.upsertProvider({ ...PROVIDER, id: 'p-colab', provider: 'colab', displayName: 'Google Colab' });
+    await listen(null);
+
+    const body = (await (await api('/quota')).json()) as Array<{
+      providerId: string;
+      category: string;
+    }>;
+    const byId = new Map(body.map((p) => [p.providerId, p.category]));
+    expect(byId.get('test-1')).toBe('llm'); // unknown slug defaults to llm
+    expect(byId.get('p-claude')).toBe('llm');
+    expect(byId.get('p-flow')).toBe('diffusion');
+    expect(byId.get('p-suno')).toBe('diffusion');
+    expect(byId.get('p-libtv')).toBe('diffusion');
+    expect(byId.get('p-dreamina')).toBe('diffusion');
+    expect(byId.get('p-colab')).toBe('diffusion');
+
+    // Every registered provider maps cleanly to one of the two dashboard tabs
+    for (const meta of PROVIDER_AUTH_META) {
+      expect(['llm', 'diffusion']).toContain(getProviderCategory(meta.slug));
+    }
   });
 
   it('unknown routes return 404', async () => {
