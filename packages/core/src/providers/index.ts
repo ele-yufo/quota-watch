@@ -27,3 +27,11 @@ export { openrouterProvider } from './openrouter.js';
 export { aihubmixProvider } from './aihubmix.js';
 export { orcarouterProvider } from './orcarouter.js';
 export { colabProvider, resolveColabCli } from './colab.js';
+export {
+  flowProvider,
+  resolveFlowCli,
+  parseFlowCredits,
+  formatFlowTier,
+  type FlowAccountSnapshot,
+  type FlowCreditsSnapshot,
+} from './flow.js';

@@ -25,7 +25,8 @@ export interface ProviderAuthMeta {
     | "grok-cli"
     | "dreamina-cli"
     | "libtv-cli"
-    | "colab-cli";
+    | "colab-cli"
+    | "flow-cli";
   /** for oauth-file: how the user creates that file if it's missing */
   cliLoginHint?: string;
   /** for api-key: the credential fields the adapter reads (1..n) */
@@ -152,6 +153,18 @@ export const PROVIDER_AUTH_META: ProviderAuthMeta[] = [
     displayPriority: -1,
     cliSource: "dreamina-cli",
     cliLoginHint: "登录一次官方 CLI：`dreamina login`（配额查询直接复用 CLI 登录态）",
+  },
+  {
+    slug: "flow",
+    displayName: "Google Flow",
+    authKind: "oauth-file",
+    // Pinned above PAYG alongside Colab (-3), LibTV (-2) and Dreamina (-1):
+    // FlowProxy video/image generation credits across managed Google accounts.
+    displayPriority: -4,
+    dispatchable: false,
+    nonDispatchReason: "not a model-dispatch channel — quota is Google Flow generation credits",
+    cliSource: "flow-cli",
+    cliLoginHint: "安装并配置 `flow` CLI（~/.local/bin/flow + ~/.shell_env 中的 FLOWPROXY_API_KEY）",
   },
   {
     slug: "colab",

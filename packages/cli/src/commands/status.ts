@@ -92,7 +92,8 @@ export function statusCommand(program: Command): void {
           const remaining = Math.max(0, row.total - row.used);
           const money = row.unit === 'cny' ? '¥' : row.unit === 'usd' ? '$' : '';
           const isCu = row.unit === 'cu';
-          const usedStr = isBalance && (money || isCu)
+          const isBalanceCredits = isBalance && row.unit === 'credits' && row.used === 0;
+          const usedStr = isBalance && (money || isCu || isBalanceCredits)
             ? chalk.dim('—')
             : isCu
               ? `${row.used.toFixed(2)} CU`

@@ -1,6 +1,7 @@
 import {
   resolveCliTokens,
   resolveColabCli,
+  resolveFlowCli,
   resolveOpenCodeGoCredentials,
   getProviderAuthMeta,
 } from '@quota-watch/core';
@@ -50,6 +51,17 @@ export async function GET(request: NextRequest) {
       });
     }
     return Response.json({ found: true, source: 'colab-cli' });
+  }
+
+  if (slug === 'flow') {
+    const cli = resolveFlowCli();
+    if (!cli) {
+      return Response.json({
+        found: false,
+        hint: meta.cliLoginHint ?? '安装并配置 `flow` CLI（~/.local/bin/flow）',
+      });
+    }
+    return Response.json({ found: true, source: 'flow-cli' });
   }
 
   // antigravity: read straight off the running IDE's language server — there

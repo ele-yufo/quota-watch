@@ -59,7 +59,9 @@ function WindowRow({ snap }: { snap: LatestSnapshot }) {
         <p className="font-serif italic text-[12px] text-ink-2 mt-2">
           {snap.unit === "cu"
             ? "剩余 Compute Units · 90 天滚动有效，无固定重置"
-            : "剩余余额 · 按量付费，无重置"}
+            : snap.unit === "credits"
+              ? "剩余积分 · 无固定重置"
+              : "剩余余额 · 按量付费，无重置"}
         </p>
       )}
     </div>
