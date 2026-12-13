@@ -35,3 +35,10 @@ export {
   type FlowAccountSnapshot,
   type FlowCreditsSnapshot,
 } from './flow.js';
+export {
+  sunoProvider,
+  parseSunoAccountUsage,
+  buildSunoWindows,
+  extractMcpRpcEnvelope,
+  type SunoAccountUsage,
+} from './suno.js';

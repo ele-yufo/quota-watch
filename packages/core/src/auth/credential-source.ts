@@ -15,7 +15,8 @@ export type TokenSource =
   | "claude-cli"
   | "codex-cli"
   | "grok-cli"
-  | "libtv-cli";
+  | "libtv-cli"
+  | "suno-mcp";
 
 export interface ResolvedTokens {
   accessToken: string;
@@ -373,6 +374,146 @@ export function readLibtvCliCredentials(): ResolvedTokens | null {
   return { accessToken: envToken, source: "libtv-cli", extra: fromFile?.extra };
 }
 
+/**
+ * Parse a Claude Code credentials JSON blob (`~/.claude/.credentials.json` or
+ * macOS Keychain `Claude Code-credentials`) for its Suno MCP OAuth entry
+ * (`mcpOAuth["suno|..."]`). Also accepts Antigravity's `mcp_oauth_tokens.json`
+ * keyed by `https://api.suno.com/mcp`.
+ */
+export function parseSunoMcpOAuthJson(raw: string): ResolvedTokens | null {
+  const d = JSON.parse(raw) as Record<string, unknown>;
+  const mcpOAuth = d.mcpOAuth;
+  if (mcpOAuth && typeof mcpOAuth === "object") {
+    for (const [k, v] of Object.entries(mcpOAuth as Record<string, unknown>)) {
+      if (!v || typeof v !== "object") continue;
+      const entry = v as Record<string, unknown>;
+      const serverName = typeof entry.serverName === "string" ? entry.serverName : "";
+      const serverUrl = typeof entry.serverUrl === "string" ? entry.serverUrl : "";
+      const isSuno =
+        serverName.toLowerCase() === "suno" ||
+        serverUrl.includes("api.suno.com/mcp") ||
+        k.toLowerCase().startsWith("suno|");
+      if (!isSuno) continue;
+      const accessToken = entry.accessToken;
+      if (typeof accessToken !== "string" || !accessToken) continue;
+      const extra: Record<string, string> = {};
+      if (typeof entry.clientId === "string" && entry.clientId) extra.clientId = entry.clientId;
+      if (serverUrl) extra.serverUrl = serverUrl;
+      return {
+        accessToken,
+        refreshToken:
+          typeof entry.refreshToken === "string" && entry.refreshToken
+            ? entry.refreshToken
+            : undefined,
+        expiresAt:
+          typeof entry.expiresAt === "number"
+            ? entry.expiresAt
+            : decodeJwtExp(accessToken),
+        source: "suno-mcp",
+        extra,
+      };
+    }
+  }
+  // Antigravity fallback: ~/.gemini/antigravity-cli/mcp_oauth_tokens.json keyed by URL
+  for (const [k, v] of Object.entries(d)) {
+    if (!k.includes("api.suno.com/mcp") || !v || typeof v !== "object") continue;
+    const entry = v as Record<string, unknown>;
+    const accessToken = (entry.accessToken ?? entry.access_token) as unknown;
+    if (typeof accessToken !== "string" || !accessToken) continue;
+    const refreshToken = (entry.refreshToken ?? entry.refresh_token) as unknown;
+    const expiresAt = (entry.expiresAt ?? entry.expires_at) as unknown;
+    return {
+      accessToken,
+      refreshToken: typeof refreshToken === "string" && refreshToken ? refreshToken : undefined,
+      expiresAt:
+        typeof expiresAt === "number" ? expiresAt : decodeJwtExp(accessToken),
+      source: "suno-mcp",
+    };
+  }
+  return null;
+}
+
+let sunoKeychainCache: { tokens: ResolvedTokens | null; readAt: number } | null = null;
+
+/** Forget cached Suno MCP keychain read after a refresh wrote new tokens. */
+export function invalidateSunoKeychainCache(): void {
+  sunoKeychainCache = null;
+}
+
+function readSunoKeychainCredentials(): ResolvedTokens | null {
+  if (platform() !== "darwin") return null;
+  if (sunoKeychainCache) {
+    const ttl = sunoKeychainCache.tokens ? KEYCHAIN_OK_MS : KEYCHAIN_FAIL_MS;
+    if (Date.now() - sunoKeychainCache.readAt < ttl) return sunoKeychainCache.tokens;
+  }
+  const readSecret = (service: string, extra: string[] = []) =>
+    execFileSync("security", ["find-generic-password", ...extra, "-s", service, "-w"], {
+      encoding: "utf-8",
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: 5000,
+    });
+  const probe = (services: string[], reader: (service: string) => string): ResolvedTokens | null => {
+    for (const service of services) {
+      try {
+        const parsed = parseSunoMcpOAuthJson(reader(service).trim());
+        if (parsed?.accessToken) return parsed;
+      } catch {
+        // entry missing or lacks suno mcpOAuth — try next
+      }
+    }
+    return null;
+  };
+  const username = userInfo().username;
+  let tokens = probe([KEYCHAIN_SERVICE_PREFIX], (s) => readSecret(s, ["-a", username]));
+  if (!tokens) {
+    tokens = probe([KEYCHAIN_SERVICE_PREFIX], (s) => readSecret(s));
+  }
+  if (!tokens) {
+    tokens = probe(claudeKeychainServiceNames().slice(1), (s) => readSecret(s));
+  }
+  sunoKeychainCache = { tokens, readAt: Date.now() };
+  return tokens;
+}
+
+/** Pick the freshest credential among multiple stores (highest expiresAt wins;
+ *  ties preserve caller order so macOS Keychain beats a stale file on darwin). */
+export function pickFreshestTokens(
+  candidates: Array<ResolvedTokens | null | undefined>,
+): ResolvedTokens | null {
+  let best: ResolvedTokens | null = null;
+  for (const c of candidates) {
+    if (!c?.accessToken) continue;
+    if (!best) {
+      best = c;
+      continue;
+    }
+    const cExp = c.expiresAt ?? -Infinity;
+    const bExp = best.expiresAt ?? -Infinity;
+    if (cExp > bExp) best = c;
+  }
+  return best;
+}
+
+/** Suno MCP OAuth token from macOS Keychain (Claude Code), ~/.claude/.credentials.json,
+ *  or Antigravity (~/.gemini/antigravity-cli/mcp_oauth_tokens.json).
+ *  Compares expiresAt across all available stores so a stale ~/.claude/.credentials.json
+ *  from an older install never shadows a fresher macOS Keychain entry. */
+export function readSunoMcpCredentials(): ResolvedTokens | null {
+  const fromKeychain = readSunoKeychainCredentials();
+  let fromClaudeFile: ResolvedTokens | null = null;
+  const claudeFile = join(homedir(), ".claude", ".credentials.json");
+  if (existsSync(claudeFile)) {
+    try {
+      fromClaudeFile = parseSunoMcpOAuthJson(readFileSync(claudeFile, "utf-8"));
+    } catch {
+      // unreadable file — ignore
+    }
+  }
+  const agyFile = join(homedir(), ".gemini", "antigravity-cli", "mcp_oauth_tokens.json");
+  const fromAgyFile = readWithCache(agyFile, parseSunoMcpOAuthJson);
+  return pickFreshestTokens([fromKeychain, fromClaudeFile, fromAgyFile]);
+}
+
 /** Resolve latest tokens for a provider slug from its CLI file. null if unavailable. */
 export function resolveCliTokens(providerSlug: string): ResolvedTokens | null {
   switch (providerSlug) {
@@ -384,6 +525,8 @@ export function resolveCliTokens(providerSlug: string): ResolvedTokens | null {
       return readGrokCliCredentials();
     case "libtv":
       return readLibtvCliCredentials();
+    case "suno":
+      return readSunoMcpCredentials();
     default:
       return null;
   }

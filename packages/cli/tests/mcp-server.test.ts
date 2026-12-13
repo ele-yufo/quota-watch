@@ -224,6 +224,33 @@ describe('recommend_channel', () => {
     ]);
   });
 
+  it('excludes Suno music/download credits from recommend_channel while keeping get_quota_overview', async () => {
+    addProvider('suno-main', 'suno', [
+      { name: 'credits (1mo)', kind: 'month', used: 0 },
+      { name: 'downloads', kind: 'balance', used: 0 },
+    ]);
+    addProvider('kimi-main', 'kimi', [{ name: 'session (5h)', kind: 'session', used: 30 }]);
+
+    const { recommendation, ranking } = await call<{
+      recommendation: string | null;
+      ranking: Ranked[];
+    }>('recommend_channel');
+    const suno = ranking.find((r) => r.providerId === 'suno-main')!;
+    expect(suno.score).toBeNull();
+    expect(suno.reasons).toEqual([
+      'not a model-dispatch channel — quota is Suno music generation & download credits',
+    ]);
+    expect(recommendation).toBe('kimi-main');
+
+    const overview = await call<Array<{ providerId: string; windows: Array<{ windowName: string }> }>>(
+      'get_quota_overview',
+    );
+    expect(overview.find((p) => p.providerId === 'suno-main')!.windows.map((w) => w.windowName)).toEqual([
+      'credits (1mo)',
+      'downloads',
+    ]);
+  });
+
   it('get_quota_overview follows the same display order as the dashboard', async () => {
     // Inserted in reverse of the intended display order: Claude (-50) →
     // Antigravity (-31) → GLM (-30). DB insertion order must not leak out.

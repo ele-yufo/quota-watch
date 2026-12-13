@@ -26,7 +26,8 @@ export interface ProviderAuthMeta {
     | "dreamina-cli"
     | "libtv-cli"
     | "colab-cli"
-    | "flow-cli";
+    | "flow-cli"
+    | "suno-mcp";
   /** for oauth-file: how the user creates that file if it's missing */
   cliLoginHint?: string;
   /** for api-key: the credential fields the adapter reads (1..n) */
@@ -153,6 +154,18 @@ export const PROVIDER_AUTH_META: ProviderAuthMeta[] = [
     displayPriority: -1,
     cliSource: "dreamina-cli",
     cliLoginHint: "登录一次官方 CLI：`dreamina login`（配额查询直接复用 CLI 登录态）",
+  },
+  {
+    slug: "suno",
+    displayName: "Suno",
+    authKind: "oauth-file",
+    // Pinned above PAYG alongside Google Flow (-4), Colab (-3), LibTV (-2) and
+    // Dreamina (-1): Suno music generation & monthly download credits via official MCP.
+    displayPriority: -5,
+    dispatchable: false,
+    nonDispatchReason: "not a model-dispatch channel — quota is Suno music generation & download credits",
+    cliSource: "suno-mcp",
+    cliLoginHint: "在 Claude Code 执行 `/mcp` 登录一次官方 Suno MCP（https://api.suno.com/mcp）",
   },
   {
     slug: "flow",

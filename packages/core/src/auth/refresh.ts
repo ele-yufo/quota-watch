@@ -22,6 +22,7 @@ import {
   claudeKeychainServiceNames,
   grokTokensPath,
   invalidateClaudeKeychainCache,
+  invalidateSunoKeychainCache,
 } from "./credential-source.js";
 
 /** Refresh HTTP timeout — a hung token endpoint must not wedge the poll loop. */
@@ -37,8 +38,14 @@ interface RefreshSpec {
   slug: string;
   tokenUrl: string;
   clientId: string;
+  /** dynamic client_id override read from the credential entry itself (e.g. MCP OAuth) */
+  readClientId?: (raw: Record<string, unknown>) => string | undefined;
   /** confidential-client secret — only Google's endpoint requires one */
   clientSecret?: string;
+  /** additional form/json fields (e.g. RFC 8707 `resource` for MCP OAuth) */
+  extraBody?: Record<string, string>;
+  /** whether macOS Claude Code Keychain fallback applies */
+  usesClaudeKeychain?: boolean;
   /** request body encoding — Claude uses JSON, Codex uses form-urlencoded */
   bodyKind: "json" | "form";
   /** default access_token TTL (seconds) if the response omits expires_in */
@@ -47,8 +54,31 @@ interface RefreshSpec {
   filePath: () => string | null;
   /** extract the current refresh_token from the parsed file */
   readRefreshToken: (raw: Record<string, unknown>) => string | undefined;
+  /** optional expiresAt (epoch ms) so file vs Keychain picks the fresher store */
+  readExpiresAt?: (raw: Record<string, unknown>) => number | undefined;
   /** merge refreshed tokens back into the parsed file object (mutates) */
   writeTokens: (raw: Record<string, unknown>, tokens: RefreshedTokens) => void;
+}
+
+function findSunoMcpEntry(
+  raw: Record<string, unknown>,
+): [string, Record<string, unknown>] | null {
+  const mcpOAuth = raw.mcpOAuth;
+  if (!mcpOAuth || typeof mcpOAuth !== "object") return null;
+  for (const [k, v] of Object.entries(mcpOAuth as Record<string, unknown>)) {
+    if (!v || typeof v !== "object") continue;
+    const entry = v as Record<string, unknown>;
+    const serverName = typeof entry.serverName === "string" ? entry.serverName : "";
+    const serverUrl = typeof entry.serverUrl === "string" ? entry.serverUrl : "";
+    if (
+      serverName.toLowerCase() === "suno" ||
+      serverUrl.includes("api.suno.com/mcp") ||
+      k.toLowerCase().startsWith("suno|")
+    ) {
+      return [k, entry];
+    }
+  }
+  return null;
 }
 
 // NOTE: scope is intentionally NOT sent — platform.claude.com returns HTTP 400
@@ -58,6 +88,7 @@ const SPECS: RefreshSpec[] = [
     slug: "claude",
     tokenUrl: "https://platform.claude.com/v1/oauth/token",
     clientId: "9d1c250a-e61b-44d9-88ed-5944d1962f5e",
+    usesClaudeKeychain: true,
     bodyKind: "json",
     expiresDefaultSec: 600,
     filePath: () => join(homedir(), ".claude", ".credentials.json"),
@@ -134,17 +165,59 @@ const SPECS: RefreshSpec[] = [
       }
     },
   },
+  {
+    // Suno official MCP OAuth (stored inside Claude Code's credentials blob
+    // under mcpOAuth["suno|..."]). Token endpoint discovered from
+    // https://studio-api-prod.suno.com/api/v2/external/oauth/.well-known/oauth-authorization-server;
+    // RFC 8707 requires `resource=https://api.suno.com/mcp` on refresh.
+    slug: "suno",
+    tokenUrl: "https://studio-api-prod.suno.com/api/v2/external/oauth/token/",
+    clientId: "https://claude.ai/oauth/claude-code-client-metadata",
+    readClientId: (raw) => {
+      const hit = findSunoMcpEntry(raw);
+      return hit && typeof hit[1].clientId === "string" && hit[1].clientId
+        ? hit[1].clientId
+        : undefined;
+    },
+    extraBody: { resource: "https://api.suno.com/mcp" },
+    usesClaudeKeychain: true,
+    bodyKind: "form",
+    expiresDefaultSec: 3600,
+    filePath: () => join(homedir(), ".claude", ".credentials.json"),
+    readRefreshToken: (raw) => {
+      const hit = findSunoMcpEntry(raw);
+      return hit && typeof hit[1].refreshToken === "string" ? hit[1].refreshToken : undefined;
+    },
+    readExpiresAt: (raw) => {
+      const hit = findSunoMcpEntry(raw);
+      return hit && typeof hit[1].expiresAt === "number" ? hit[1].expiresAt : undefined;
+    },
+    writeTokens: (raw, tokens) => {
+      const hit = findSunoMcpEntry(raw);
+      if (!hit) return;
+      const [key, entry] = hit;
+      const mcpOAuth = raw.mcpOAuth as Record<string, unknown>;
+      mcpOAuth[key] = {
+        ...entry,
+        accessToken: tokens.accessToken,
+        refreshToken: tokens.refreshToken,
+        expiresAt: tokens.expiresAt,
+      };
+    },
+  },
 ];
 
 async function refreshWithSpec(
   spec: RefreshSpec,
   refreshToken: string,
+  clientIdOverride?: string,
 ): Promise<RefreshedTokens | null> {
   try {
     const body: Record<string, string> = {
       grant_type: "refresh_token",
       refresh_token: refreshToken,
-      client_id: spec.clientId,
+      client_id: clientIdOverride || spec.clientId,
+      ...(spec.extraBody ?? {}),
     };
     if (spec.clientSecret) body.client_secret = spec.clientSecret;
     const init: RequestInit =
@@ -231,13 +304,18 @@ function keychainAccount(args: string[]): string {
   }
 }
 
-/** The item named by `args`, when it holds a refresh token — only such an item can be refreshed. */
-function entryWithRefreshToken(service: string, args: string[], account: string): KeychainEntry | null {
+/** The item named by `args`, when it holds a refresh token for `spec`. */
+function entryWithRefreshToken(
+  spec: RefreshSpec,
+  service: string,
+  args: string[],
+  account: string,
+): KeychainEntry | null {
   try {
     const raw = keychainSecret(args);
     const parsed = JSON.parse(raw) as Record<string, unknown>;
-    const oauth = (parsed.claudeAiOauth ?? parsed) as { refreshToken?: unknown };
-    if (typeof oauth.refreshToken !== "string" || !oauth.refreshToken) return null;
+    const rt = spec.readRefreshToken(parsed);
+    if (typeof rt !== "string" || !rt) return null;
     return { raw, service, account, args };
   } catch {
     return null; // entry missing or unreadable
@@ -263,14 +341,14 @@ function entryWithRefreshToken(service: string, args: string[], account: string)
  * 2026-11: Claude red with HTTP 401 until Claude Code itself happened to
  * refresh).
  */
-function keychainRead(): KeychainEntry | null {
+function keychainRead(spec: RefreshSpec): KeychainEntry | null {
   if (platform() !== "darwin") return null;
   const username = userInfo().username;
   const find = (service: string): KeychainEntry | null => {
     for (const extra of [["-a", username], []] as string[][]) {
       const args = [...extra, "-s", service];
       const knownAccount = extra.length > 0 ? username : "";
-      const entry = entryWithRefreshToken(service, args, knownAccount);
+      const entry = entryWithRefreshToken(spec, service, args, knownAccount);
       if (entry) return knownAccount ? entry : { ...entry, account: keychainAccount(args) };
     }
     return null;
@@ -314,28 +392,34 @@ export async function refreshAndPersist(providerSlug: string): Promise<Refreshed
   } catch {
     // file missing/unreadable — claude falls back to the Keychain blob below
   }
-  // Keychain fallback needs the file to lack a refresh token entirely — a
-  // file that EXISTS but holds no OAuth creds ({}, stale shape) must not
-  // block it, matching the credential reader's own fallback order.
-  if (!rt && spec.slug === "claude") {
-    const kc = keychainRead();
+  // On macOS, Claude Code keeps live OAuth entries in Keychain while an older
+  // ~/.claude/.credentials.json may still linger on disk with a stale entry.
+  // Check Keychain both when the file lacks a refresh token AND when the spec
+  // supplies readExpiresAt so the fresher store always wins (and receives the
+  // CAS write-back).
+  if (spec.usesClaudeKeychain && (!rt || spec.readExpiresAt)) {
+    const kc = keychainRead(spec);
     if (kc) {
       try {
         const parsed = JSON.parse(kc.raw) as Record<string, unknown>;
         const krt = spec.readRefreshToken(parsed);
         if (krt) {
-          raw = parsed;
-          rt = krt;
-          keychainSource = kc;
+          const fileExp = raw && spec.readExpiresAt ? (spec.readExpiresAt(raw) ?? -Infinity) : -Infinity;
+          const kcExp = spec.readExpiresAt ? (spec.readExpiresAt(parsed) ?? -Infinity) : Infinity;
+          if (!rt || kcExp >= fileExp) {
+            raw = parsed;
+            rt = krt;
+            keychainSource = kc;
+          }
         }
       } catch {
-        /* keychain blob unparseable — give up below */
+        /* keychain blob unparseable — keep file source if any */
       }
     }
   }
   if (!raw || !rt) return null;
 
-  const refreshed = await refreshWithSpec(spec, rt);
+  const refreshed = await refreshWithSpec(spec, rt, spec.readClientId?.(raw));
   if (!refreshed) return refreshed;
 
   if (keychainSource) {
@@ -344,7 +428,12 @@ export async function refreshAndPersist(providerSlug: string): Promise<Refreshed
     // only. Without the item's account attribute a targeted -U is impossible —
     // skip the write rather than create a second item while the ORIGINAL
     // keeps the now-invalidated refresh token.
-    const now = entryWithRefreshToken(keychainSource.service, keychainSource.args, keychainSource.account);
+    const now = entryWithRefreshToken(
+      spec,
+      keychainSource.service,
+      keychainSource.args,
+      keychainSource.account,
+    );
     if (now && now.account) {
       try {
         const parsed = JSON.parse(now.raw) as Record<string, unknown>;
@@ -355,6 +444,7 @@ export async function refreshAndPersist(providerSlug: string): Promise<Refreshed
             // left standing, the next poll would pick up the token that was
             // just replaced, take a 401 for it, and start a refresh all over.
             invalidateClaudeKeychainCache();
+            invalidateSunoKeychainCache();
             return refreshed;
           }
         }

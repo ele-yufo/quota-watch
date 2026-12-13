@@ -36,6 +36,8 @@ export {
   grokTokensPath,
   readLibtvCliCredentials,
   libtvCredentialsPath,
+  readSunoMcpCredentials,
+  parseSunoMcpOAuthJson,
   type ResolvedTokens,
   type TokenSource,
 } from './auth/credential-source.js';
