@@ -30,7 +30,7 @@ shows you — everywhere you look — exactly how much is left and when it reset
 
 ## Highlights
 
-- 🛰 **18 providers, natively integrated** — Claude Code, Codex (your ChatGPT plan's Codex quota), GLM, OpenCode Go, Kimi, Antigravity, Grok, Command Code, plus balances from Suno, ElevenLabs, Google Flow, Google Colab, Dreamina (即梦 credits), LibTV and pay-as-you-go DeepSeek, OpenRouter, AIHubMix and OrcaRouter. Direct HTTP polling (four exceptions: Antigravity reads its running IDE's local language server; Dreamina, Google Colab and Google Flow shell out to their CLIs — Dreamina's credit API needs request signing, Colab's CLI owns its OS keyring ACL, and `flow` owns FlowProxy endpoint/proxy routing). GitHub Copilot is on the roadmap.
+- 🛰 **18 providers, natively integrated** — Claude Code, Codex (your ChatGPT plan's Codex quota), GLM, OpenCode Go, Kimi, Antigravity, Grok, Command Code, plus balances from Suno, ElevenLabs, Google Flow, Google Colab, Dreamina (即梦 credits), LibTV and pay-as-you-go DeepSeek, OpenRouter, AIHubMix and OrcaRouter. Direct HTTP polling (four CLI-delegated exceptions: Antigravity runs `agy usage --json`, Dreamina runs `dreamina user_credit` for request signing, Colab runs `colab --auth oauth2 usage` for OS keyring ACL, and `flow` owns FlowProxy endpoint/proxy routing). GitHub Copilot is on the roadmap.
 - ⚡ **Near-realtime** — ~10 s when usage is moving, backing off when idle. GLM tips over its cap and you see it in seconds, not half an hour.
 - 🧭 **One unified model** — every quota window carries a *kind* (session · day · week · month · balance), so `5h`, `7d` and `1mo` always read the same order across every surface.
 - 🔀 **Per-provider on/off switch** — pause a subscription and it stops polling *and* disappears from the dashboard; resume it any time from the setup page.
@@ -128,7 +128,7 @@ security notes.
 | GLM-CN | 5h session, 7d weekly | Coding Plan API key |
 | OpenCode Go | 5h session, 7d weekly, 1mo monthly | Console API key (`OPENCODE_API_KEY`; USD-precise windows) — legacy `auth` cookie + workspace id still accepted |
 | Kimi | 5h session, 7d weekly | Kimi Code API key |
-| Antigravity | 5h + weekly Gemini pool, 5h + weekly Claude+GPT pool | Read off the running IDE's language server (Connect RPC; since IDE 2.35.1 its token arrives through the process environment) via `RetrieveUserQuotaSummary` — the same data the IDE's own quota UI shows. That is the only source: quota-watch makes no request to Google for it. The IDE closed or signed out means no truthful reading, and the channel says so |
+| Antigravity | 5h + weekly Gemini pool (and Claude+GPT pool if returned) | Delegates to the official `agy` CLI (`agy usage --json`, v1.5.22+) with a conservative 5-minute poll floor — no desktop IDE required; `agy` owns its own login (`agy login`) and OS keyring / token file |
 | Grok | monthly credits | reuses the xAI OAuth store shared by `grok login` / cliproxyapi (`~/.cli-proxy-api/xai-*.json`), auto-refresh |
 | Command Code | 5h session, 7d weekly, 1mo monthly (credits) | GOAT/Pro/Max plan API key (`user_…`); read live from `$COMMANDCODE_API_KEY` in `~/.shell_env` each poll (DB value is fallback) |
 | Suno | monthly generation credits (`credits (1mo)`) + remaining monthly downloads (`downloads`) | reuses the official Suno MCP OAuth token stored by Claude Code (`https://api.suno.com/mcp`, `account-usage`) with proactive RFC 8707 OAuth refresh |
@@ -206,8 +206,8 @@ the file at startup — restart it after editing (the dashboard picks the change
   LibTV's login is whatever `libtv login` last wrote (re-run it when it expires).
   Google Colab delegates directly to the installed `colab` CLI so its keyring-backed
   OAuth credentials never leave Python's keyring handler.
-- **Antigravity** stores no token at all: its quota is read off the running
-  IDE's local language server, and quota-watch makes no request to Google for it.
+- **Antigravity** delegates directly to the official `agy` CLI (`agy usage --json`):
+  quota-watch never reads or extracts Antigravity OAuth tokens from disk or Keychain.
 - Credentials you provide (GLM / Kimi / OpenCode Go) are written only to
   `~/.quota-watch/data.db` (mode 600).
 - Credentials stay local, are used only to call each provider's own quota API,

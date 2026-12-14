@@ -28,7 +28,7 @@
 
 ## 亮点
 
-- 🛰 **18 家原生集成** —— Claude Code、Codex(即你 ChatGPT 套餐里的 Codex 额度)、GLM、OpenCode Go、Kimi、Antigravity、Grok、Command Code,以及 Suno(月度音乐生成积分与下载次数)、ElevenLabs(月度语音积分、余额与重置时间)、Google Flow(视频/图片生成 credits)、Google Colab(计算单元 CU)、Dreamina(即梦积分)、LibTV 和 DeepSeek、OpenRouter、AIHubMix、OrcaRouter 的按量付费余额。直连各家 HTTP 接口轮询(四处例外:Antigravity 读的是运行中编辑器自己的本地服务;Dreamina、Google Colab 与 Google Flow 由各自本机 CLI 代查——Dreamina 积分接口带签名,Colab 官方 CLI 自己持有系统钥匙串的 OAuth 登录态,`flow` CLI 负责 FlowProxy 地址、凭据与 Tailscale 代理绕过)。GitHub Copilot 在路线图上。
+- 🛰 **18 家原生集成** —— Claude Code、Codex(即你 ChatGPT 套餐里的 Codex 额度)、GLM、OpenCode Go、Kimi、Antigravity、Grok、Command Code,以及 Suno(月度音乐生成积分与下载次数)、ElevenLabs(月度语音积分、余额与重置时间)、Google Flow(视频/图片生成 credits)、Google Colab(计算单元 CU)、Dreamina(即梦积分)、LibTV 和 DeepSeek、OpenRouter、AIHubMix、OrcaRouter 的按量付费余额。直连各家 HTTP 接口轮询(四处官方 CLI 代查例外:Antigravity 走官方 `agy usage --json`,Dreamina 积分接口带签名走 `dreamina user_credit`,Colab 官方 CLI 自己持有系统钥匙串的 OAuth 登录态,`flow` CLI 负责 FlowProxy 地址、凭据与 Tailscale 代理绕过)。GitHub Copilot 在路线图上。
 - ⚡ **近实时** —— 用量变动时约 10 秒刷新,空闲时自动降频。GLM 一超配额你几秒就看到,不是等半小时。
 - 🧭 **统一模型** —— 每个配额窗口带「类型」(session · day · week · month · balance),`5h`/`7d`/`1mo` 在每个端都按同一顺序呈现。
 - 🔀 **每个订阅独立开关** —— 停掉某个订阅即停止采集并从看板隐藏,随时在 setup 页恢复。
@@ -108,7 +108,7 @@ claude mcp add quota-watch --transport http https://<公网IP>:3737/mcp \
 | GLM-CN | 5h session、7d weekly | Coding Plan API key |
 | OpenCode Go | 5h session、7d weekly、1mo monthly | Console API key（`OPENCODE_API_KEY`；美元级精确窗口）——遗留 `auth` cookie + workspace id 仍可用 |
 | Kimi | 5h session、7d weekly | Kimi Code API key |
-| Antigravity | 5h + weekly Gemini 池、5h + weekly Claude+GPT 池 | 读本地运行中 IDE 的 language server(Connect RPC,免凭证;IDE 2.35.1 起令牌经进程环境变量传递),走 `RetrieveUserQuotaSummary`——与 IDE 自己的配额界面同源。IDE 关闭或掉登录时没有可信读数,渠道会如实说明:旧的云端接口如今只返回占位数据,已拒用 |
+| Antigravity | 5h + weekly Gemini 池(接口返回时也含 Claude+GPT 池) | 直接调用官方 `agy` CLI（`agy usage --json`，v1.5.22+），最小轮询间隔 5 分钟——无需打开桌面端，`agy` 自己持有登录态（`agy login`）与系统钥匙串/令牌文件 |
 | Grok | 月度 credits | 复用 `grok login` / cliproxyapi 共享的 xAI OAuth 存储(`~/.cli-proxy-api/xai-*.json`),自动刷新 |
 | Command Code | 5h session、7d weekly、1mo monthly(credits) | GOAT/Pro/Max 计划 API key（`user_…`）;每轮轮询实时读取 `~/.shell_env` 的 `$COMMANDCODE_API_KEY`（DB 值仅回退） |
 | Suno | 月度生成积分（`credits (1mo)`）+ 剩余月度下载次数（`downloads`） | 复用 Claude Code 登录的官方 Suno MCP OAuth 令牌直调 `https://api.suno.com/mcp`（`account-usage`），支持 RFC 8707 自动续期 |
@@ -173,7 +173,7 @@ daemon API 对回环客户端免认证;非回环(局域网/公网)客户端需�
 ## 隐私
 
 - **Claude / Codex / LibTV** 复用官方 CLI 已在磁盘上存好的 token —— 无需粘贴。前两家由 quota-watch 就地刷新;LibTV 的登录态以 `libtv login` 最后写入的为准(过期后重新登录)。Google Colab 直接调用本机 `colab` CLI，由 CLI 自己读写系统钥匙串里的登录态。
-- **Antigravity** 不保存任何 token:配额读的是运行中编辑器自己的本地服务,quota-watch 不会为它向 Google 发任何请求。
+- **Antigravity** 直接调用官方 `agy` CLI（`agy usage --json`），quota-watch 不读取也不提取任何 Antigravity OAuth 令牌。
 - 你提供的凭据(GLM / Kimi / OpenCode Go)只写进本机 `~/.quota-watch/data.db`(权限 600)。
 - 凭据只留在本地,只用于调各家自己的配额接口,从不上传。网页只收到凭据的**字段名**。
 

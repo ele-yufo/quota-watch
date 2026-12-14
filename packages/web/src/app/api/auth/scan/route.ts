@@ -1,5 +1,6 @@
 import {
   resolveCliTokens,
+  resolveAgyCli,
   resolveColabCli,
   resolveFlowCli,
   resolveOpenCodeGoCredentials,
@@ -64,17 +65,15 @@ export async function GET(request: NextRequest) {
     return Response.json({ found: true, source: 'flow-cli' });
   }
 
-  // antigravity: read straight off the running IDE's language server — there
-  // is no credential file to find (the CLI credential source was removed with
-  // the cloud path). The scan only has to say "ready": without this the
-  // generic lookup below always answered "not found", and the connect button
-  // never appeared, so the channel could not be added from this page at all.
   if (slug === 'antigravity') {
-    return Response.json({
-      found: true,
-      source: 'antigravity-ide',
-      hint: '无需配置：打开 Antigravity 编辑器并保持登录即可',
-    });
+    const cli = resolveAgyCli();
+    if (!cli) {
+      return Response.json({
+        found: false,
+        hint: meta.cliLoginHint ?? '安装官方 Antigravity CLI（~/.local/bin/agy）并运行 `agy login`',
+      });
+    }
+    return Response.json({ found: true, source: 'agy-cli' });
   }
 
   if (meta.authKind !== 'oauth-file') {

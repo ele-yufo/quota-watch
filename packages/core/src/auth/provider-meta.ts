@@ -28,7 +28,8 @@ export interface ProviderAuthMeta {
     | "libtv-cli"
     | "colab-cli"
     | "flow-cli"
-    | "suno-mcp";
+    | "suno-mcp"
+    | "agy-cli";
   /** for oauth-file: how the user creates that file if it's missing */
   cliLoginHint?: string;
   /** for api-key: the credential fields the adapter reads (1..n) */
@@ -119,14 +120,15 @@ export const PROVIDER_AUTH_META: ProviderAuthMeta[] = [
     ],
   },
   {
-    // Read straight off the running IDE's language server: nothing to
-    // configure, no credential file, no request to Google.
+    // Delegates to the official `agy` CLI (`agy usage --json`, v1.5.22+):
+    // no desktop IDE required, no credential file scraping.
     slug: "antigravity",
     displayName: "Antigravity",
     authKind: "oauth-file",
     // Ahead of GLM (-30): AGY is the daily driver; GLM sits behind it.
     displayPriority: -31,
-    cliLoginHint: "无需配置：打开 Antigravity 编辑器并保持登录，配额直接读编辑器本身",
+    cliSource: "agy-cli",
+    cliLoginHint: "安装官方 Antigravity CLI（~/.local/bin/agy）并登录一次：`agy login`（走 `agy usage --json`，无需打开桌面端）",
   },
   {
     // xAI OAuth; reuses the token store the grok CLI / cliproxyapi share.
