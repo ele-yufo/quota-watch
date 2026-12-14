@@ -262,6 +262,7 @@ describe("sortSnapshotsForDisplay", () => {
       row("elevenlabs", "ElevenLabs", "balance"),
       row("flow", "Google Flow", "balance"),
       row("colab", "Google Colab", "balance"),
+      row("autodl", "AutoDL", "balance"),
       row("libtv", "LibTV", "balance"),
       row("dreamina", "Dreamina", "balance"),
     ];
@@ -277,9 +278,10 @@ describe("sortSnapshotsForDisplay", () => {
       "LibTV",
       "Google Flow",
       "Dreamina",
-      "Google Colab",
       "ElevenLabs",
       "Suno",
+      "Google Colab",
+      "AutoDL",
       "AIHubMix",
     ]);
   });
@@ -308,9 +310,10 @@ describe("sortSnapshotsForDisplay", () => {
     expect(providerDisplayTier([])).toBe(2);
     expect(providerDisplayTier([row("aihubmix", "AIHubMix", "balance")])).toBe(1);
     expect(providerDisplayTier([row("dreamina", "Dreamina", "balance")])).toBe(0);
-    // LibTV (-6), Flow (-5), Dreamina (-4), Colab (-3), ElevenLabs (-2), Suno (-1) are pinned above PAYG
+    // LibTV (-7) .. Suno (-3), Colab (-2), AutoDL (-1) are pinned above PAYG
     expect(providerDisplayTier([row("suno", "Suno", "balance")])).toBe(0);
     expect(providerDisplayTier([row("elevenlabs", "ElevenLabs", "balance")])).toBe(0);
+    expect(providerDisplayTier([row("autodl", "AutoDL", "balance")])).toBe(0);
     expect(providerDisplayTier([row("flow", "Google Flow", "balance")])).toBe(0);
     expect(providerDisplayTier([row("libtv", "LibTV", "balance")])).toBe(0);
     expect(providerDisplayTier([row("colab", "Google Colab", "balance")])).toBe(0);

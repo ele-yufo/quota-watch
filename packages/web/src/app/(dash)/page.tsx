@@ -31,7 +31,7 @@ const AUTO_POLL_KEY = "quota-watch.lastAutoPoll";
 const TAB_STORAGE_KEY = "quota-watch.tab";
 
 function parseTab(value: string | null): ProviderCategory | null {
-  if (value === "llm") return "llm";
+  if (value === "llm" || value === "gpu") return value;
   // Accept legacy "diffusion" slug from bookmarks / saved localStorage
   if (value === "media" || value === "diffusion") return "media";
   return null;
@@ -86,7 +86,11 @@ async function loadCards(): Promise<CardData[]> {
     );
     const rawCategory: string | undefined = p.category;
     const category: ProviderCategory =
-      rawCategory === "media" || rawCategory === "diffusion" ? "media" : "llm";
+      rawCategory === "gpu"
+        ? "gpu"
+        : rawCategory === "media" || rawCategory === "diffusion"
+          ? "media"
+          : "llm";
     return {
       providerId: p.providerId,
       displayName: p.displayName,

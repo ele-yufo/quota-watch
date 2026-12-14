@@ -277,6 +277,31 @@ describe('recommend_channel', () => {
     ).toEqual(['balance (credits)', 'credits (1mo)']);
   });
 
+  it('excludes AutoDL GPU balance from recommend_channel while keeping get_quota_overview', async () => {
+    addProvider('autodl-main', 'autodl', [
+      { name: 'balance (CNY)', kind: 'balance', used: 0, total: 1091.26, unit: 'cny' },
+    ]);
+    addProvider('kimi-main', 'kimi', [{ name: 'session (5h)', kind: 'session', used: 30 }]);
+
+    const { recommendation, ranking } = await call<{
+      recommendation: string | null;
+      ranking: Ranked[];
+    }>('recommend_channel');
+    const autodl = ranking.find((r) => r.providerId === 'autodl-main')!;
+    expect(autodl.score).toBeNull();
+    expect(autodl.reasons).toEqual([
+      'not a model-dispatch channel — quota is AutoDL GPU compute balance',
+    ]);
+    expect(recommendation).toBe('kimi-main');
+
+    const overview = await call<Array<{ providerId: string; windows: Array<{ windowName: string }> }>>(
+      'get_quota_overview',
+    );
+    expect(
+      overview.find((p) => p.providerId === 'autodl-main')!.windows.map((w) => w.windowName),
+    ).toEqual(['balance (CNY)']);
+  });
+
   it('get_quota_overview follows the same display order as the dashboard', async () => {
     // Inserted in reverse of the intended display order: Claude (-50) →
     // Antigravity (-31) → GLM (-30). DB insertion order must not leak out.

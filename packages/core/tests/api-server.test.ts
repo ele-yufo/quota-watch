@@ -250,7 +250,7 @@ describe('daemon API server', () => {
     expect(body[0]!.windows.map((w) => w.windowName)).toEqual(['session (5h)', 'weekly (7d)']);
   });
 
-  it('GET /quota tags every provider with its dashboard category (llm vs media)', async () => {
+  it('GET /quota tags every provider with its dashboard category (llm vs media vs gpu)', async () => {
     db.upsertProvider({ ...PROVIDER, id: 'p-claude', provider: 'claude', displayName: 'Claude' });
     db.upsertProvider({ ...PROVIDER, id: 'p-flow', provider: 'flow', displayName: 'Google Flow' });
     db.upsertProvider({ ...PROVIDER, id: 'p-suno', provider: 'suno', displayName: 'Suno' });
@@ -258,6 +258,7 @@ describe('daemon API server', () => {
     db.upsertProvider({ ...PROVIDER, id: 'p-libtv', provider: 'libtv', displayName: 'LibTV' });
     db.upsertProvider({ ...PROVIDER, id: 'p-dreamina', provider: 'dreamina', displayName: 'Dreamina' });
     db.upsertProvider({ ...PROVIDER, id: 'p-colab', provider: 'colab', displayName: 'Google Colab' });
+    db.upsertProvider({ ...PROVIDER, id: 'p-autodl', provider: 'autodl', displayName: 'AutoDL' });
     await listen(null);
 
     const body = (await (await api('/quota')).json()) as Array<{
@@ -272,11 +273,12 @@ describe('daemon API server', () => {
     expect(byId.get('p-elevenlabs')).toBe('media');
     expect(byId.get('p-libtv')).toBe('media');
     expect(byId.get('p-dreamina')).toBe('media');
-    expect(byId.get('p-colab')).toBe('media');
+    expect(byId.get('p-colab')).toBe('gpu');
+    expect(byId.get('p-autodl')).toBe('gpu');
 
-    // Every registered provider maps cleanly to one of the two dashboard tabs
+    // Every registered provider maps cleanly to one of the three dashboard tabs
     for (const meta of PROVIDER_AUTH_META) {
-      expect(['llm', 'media']).toContain(getProviderCategory(meta.slug));
+      expect(['llm', 'media', 'gpu']).toContain(getProviderCategory(meta.slug));
     }
   });
 

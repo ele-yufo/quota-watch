@@ -4,7 +4,7 @@
  * which CLI file to scan, which credential key(s) api-key adapters read.
  */
 export type AuthKind = "oauth-file" | "api-key";
-export type ProviderCategory = "llm" | "media";
+export type ProviderCategory = "llm" | "media" | "gpu";
 
 export interface CredentialField {
   /** key stored in ProviderConfig.credentials */
@@ -40,7 +40,7 @@ export interface ProviderAuthMeta {
   available?: boolean;
   /** display ranking across surfaces (lower = earlier); default 0 = alphabetical */
   displayPriority?: number;
-  /** Dashboard tab grouping: 'llm' (default) vs 'media' (media generation & GPU compute). */
+  /** Dashboard tab grouping: 'llm' (default) vs 'media' (video/image/audio) vs 'gpu' (GPU compute clouds). */
   category?: ProviderCategory;
   /**
    * false = the account's quota is NOT model-dispatch headroom (media
@@ -156,9 +156,10 @@ export const PROVIDER_AUTH_META: ProviderAuthMeta[] = [
     slug: "libtv",
     displayName: "LibTV",
     authKind: "oauth-file",
-    // Media & GPU display order (pinned above PAYG):
-    // LibTV (-6) → Google Flow (-5) → Dreamina (-4) → Google Colab (-3) → ElevenLabs (-2) → Suno (-1).
-    displayPriority: -6,
+    // Media display order (pinned above PAYG):
+    // LibTV (-7) → Google Flow (-6) → Dreamina (-5) → ElevenLabs (-4) → Suno (-3).
+    // GPU display order: Google Colab (-2) → AutoDL (-1).
+    displayPriority: -7,
     category: "media",
     dispatchable: false,
     cliSource: "libtv-cli",
@@ -170,7 +171,7 @@ export const PROVIDER_AUTH_META: ProviderAuthMeta[] = [
     displayName: "Google Flow",
     authKind: "oauth-file",
     // FlowProxy video/image generation credits across managed Google accounts.
-    displayPriority: -5,
+    displayPriority: -6,
     category: "media",
     dispatchable: false,
     nonDispatchReason: "not a model-dispatch channel — quota is Google Flow generation credits",
@@ -184,22 +185,10 @@ export const PROVIDER_AUTH_META: ProviderAuthMeta[] = [
     slug: "dreamina",
     displayName: "Dreamina",
     authKind: "oauth-file",
-    displayPriority: -4,
+    displayPriority: -5,
     category: "media",
     cliSource: "dreamina-cli",
     cliLoginHint: "登录一次官方 CLI：`dreamina login`（配额查询直接复用 CLI 登录态）",
-  },
-  {
-    slug: "colab",
-    displayName: "Google Colab",
-    authKind: "oauth-file",
-    // GPU/TPU CU balance.
-    displayPriority: -3,
-    category: "media",
-    dispatchable: false,
-    nonDispatchReason: "not a model-dispatch channel — quota is Colab compute units",
-    cliSource: "colab-cli",
-    cliLoginHint: "登录一次官方 CLI：`colab usage`（自动复用本机 OAuth 凭据）",
   },
   {
     slug: "elevenlabs",
@@ -207,7 +196,7 @@ export const PROVIDER_AUTH_META: ProviderAuthMeta[] = [
     authKind: "api-key",
     envVar: "ELEVENLABS_API_KEY",
     // ElevenLabs TTS/audio generation credits + monthly reset timestamp.
-    displayPriority: -2,
+    displayPriority: -4,
     category: "media",
     dispatchable: false,
     nonDispatchReason: "not a model-dispatch channel — quota is ElevenLabs TTS/audio generation credits",
@@ -224,12 +213,42 @@ export const PROVIDER_AUTH_META: ProviderAuthMeta[] = [
     displayName: "Suno",
     authKind: "oauth-file",
     // Suno music generation & monthly download credits via official MCP.
-    displayPriority: -1,
+    displayPriority: -3,
     category: "media",
     dispatchable: false,
     nonDispatchReason: "not a model-dispatch channel — quota is Suno music generation & download credits",
     cliSource: "suno-mcp",
     cliLoginHint: "在 Claude Code 执行 `/mcp` 登录一次官方 Suno MCP（https://api.suno.com/mcp）",
+  },
+  {
+    slug: "colab",
+    displayName: "Google Colab",
+    authKind: "oauth-file",
+    // GPU/TPU CU balance.
+    displayPriority: -2,
+    category: "gpu",
+    dispatchable: false,
+    nonDispatchReason: "not a model-dispatch channel — quota is Colab compute units",
+    cliSource: "colab-cli",
+    cliLoginHint: "登录一次官方 CLI：`colab usage`（自动复用本机 OAuth 凭据）",
+  },
+  {
+    slug: "autodl",
+    displayName: "AutoDL",
+    authKind: "api-key",
+    envVar: "AUTODL_TOKEN",
+    // AutoDL PAYG GPU cloud balance (CNY) + running instance burn badge.
+    displayPriority: -1,
+    category: "gpu",
+    dispatchable: false,
+    nonDispatchReason: "not a model-dispatch channel — quota is AutoDL GPU compute balance",
+    fields: [
+      {
+        key: "apiKey",
+        label: "API Token",
+        hint: "autodl.com 控制台 → 设置 → 开发者 Token（本机 ~/.shell_env 有 AUTODL_TOKEN 可一键导入）",
+      },
+    ],
   },
   {
     slug: "deepseek",

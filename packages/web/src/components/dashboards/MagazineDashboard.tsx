@@ -9,7 +9,8 @@ import type { DashboardProps } from "./types";
 
 const TABS: Array<{ id: ProviderCategory; label: string; kicker: string }> = [
   { id: "llm", label: "LLM", kicker: "chat · coding · api" },
-  { id: "media", label: "Media & GPU", kicker: "video · image · audio · gpu" },
+  { id: "media", label: "Media", kicker: "video · image · audio" },
+  { id: "gpu", label: "GPU", kicker: "compute · cloud" },
 ];
 
 /** True when a channel needs attention (dead login, collector failure, or <10% left). */
@@ -28,8 +29,8 @@ function cardNeedsAttention(card: CardData): boolean {
 }
 
 /**
- * Magazine theme — the original editorial broadsheet: a masthead, two
- * broadsheet section tabs (LLM / Media & GPU), and a ruled list of provider
+ * Magazine theme — the original editorial broadsheet: a masthead, three
+ * broadsheet section tabs (LLM / Media / GPU), and a ruled list of provider
  * rows with ink bands. Text-forward.
  */
 export function MagazineDashboard({
