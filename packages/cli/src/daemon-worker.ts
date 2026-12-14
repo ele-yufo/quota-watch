@@ -32,6 +32,7 @@ import {
   colabProvider,
   flowProvider,
   sunoProvider,
+  elevenlabsProvider,
   deepseekProvider,
   openrouterProvider,
   aihubmixProvider,
@@ -121,6 +122,7 @@ async function main(): Promise<void> {
   registry.register(colabProvider);
   registry.register(flowProvider);
   registry.register(sunoProvider);
+  registry.register(elevenlabsProvider);
   registry.register(deepseekProvider);
   registry.register(openrouterProvider);
   registry.register(aihubmixProvider);

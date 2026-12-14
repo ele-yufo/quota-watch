@@ -251,6 +251,32 @@ describe('recommend_channel', () => {
     ]);
   });
 
+  it('excludes ElevenLabs TTS/audio credits from recommend_channel while keeping get_quota_overview', async () => {
+    addProvider('elevenlabs-main', 'elevenlabs', [
+      { name: 'credits (1mo)', kind: 'month', used: 14122, total: 131000, unit: 'credits' },
+      { name: 'balance (credits)', kind: 'balance', used: 0, total: 116878, unit: 'credits' },
+    ]);
+    addProvider('kimi-main', 'kimi', [{ name: 'session (5h)', kind: 'session', used: 30 }]);
+
+    const { recommendation, ranking } = await call<{
+      recommendation: string | null;
+      ranking: Ranked[];
+    }>('recommend_channel');
+    const el = ranking.find((r) => r.providerId === 'elevenlabs-main')!;
+    expect(el.score).toBeNull();
+    expect(el.reasons).toEqual([
+      'not a model-dispatch channel — quota is ElevenLabs TTS/audio generation credits',
+    ]);
+    expect(recommendation).toBe('kimi-main');
+
+    const overview = await call<Array<{ providerId: string; windows: Array<{ windowName: string }> }>>(
+      'get_quota_overview',
+    );
+    expect(
+      overview.find((p) => p.providerId === 'elevenlabs-main')!.windows.map((w) => w.windowName),
+    ).toEqual(['balance (credits)', 'credits (1mo)']);
+  });
+
   it('get_quota_overview follows the same display order as the dashboard', async () => {
     // Inserted in reverse of the intended display order: Claude (-50) →
     // Antigravity (-31) → GLM (-30). DB insertion order must not leak out.

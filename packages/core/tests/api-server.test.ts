@@ -254,6 +254,7 @@ describe('daemon API server', () => {
     db.upsertProvider({ ...PROVIDER, id: 'p-claude', provider: 'claude', displayName: 'Claude' });
     db.upsertProvider({ ...PROVIDER, id: 'p-flow', provider: 'flow', displayName: 'Google Flow' });
     db.upsertProvider({ ...PROVIDER, id: 'p-suno', provider: 'suno', displayName: 'Suno' });
+    db.upsertProvider({ ...PROVIDER, id: 'p-elevenlabs', provider: 'elevenlabs', displayName: 'ElevenLabs' });
     db.upsertProvider({ ...PROVIDER, id: 'p-libtv', provider: 'libtv', displayName: 'LibTV' });
     db.upsertProvider({ ...PROVIDER, id: 'p-dreamina', provider: 'dreamina', displayName: 'Dreamina' });
     db.upsertProvider({ ...PROVIDER, id: 'p-colab', provider: 'colab', displayName: 'Google Colab' });
@@ -268,6 +269,7 @@ describe('daemon API server', () => {
     expect(byId.get('p-claude')).toBe('llm');
     expect(byId.get('p-flow')).toBe('media');
     expect(byId.get('p-suno')).toBe('media');
+    expect(byId.get('p-elevenlabs')).toBe('media');
     expect(byId.get('p-libtv')).toBe('media');
     expect(byId.get('p-dreamina')).toBe('media');
     expect(byId.get('p-colab')).toBe('media');

@@ -42,3 +42,10 @@ export {
   extractMcpRpcEnvelope,
   type SunoAccountUsage,
 } from './suno.js';
+export {
+  elevenlabsProvider,
+  buildElevenLabsWindows,
+  formatElevenLabsPlan,
+  unixSecToIso,
+  type ElevenLabsSubscriptionResponse,
+} from './elevenlabs.js';

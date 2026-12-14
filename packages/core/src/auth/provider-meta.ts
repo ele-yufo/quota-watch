@@ -155,8 +155,8 @@ export const PROVIDER_AUTH_META: ProviderAuthMeta[] = [
     displayName: "LibTV",
     authKind: "oauth-file",
     // Media & GPU display order (pinned above PAYG):
-    // LibTV (-5) → Google Flow (-4) → Dreamina (-3) → Google Colab (-2) → Suno (-1).
-    displayPriority: -5,
+    // LibTV (-6) → Google Flow (-5) → Dreamina (-4) → Google Colab (-3) → Suno (-2) → ElevenLabs (-1).
+    displayPriority: -6,
     category: "media",
     dispatchable: false,
     cliSource: "libtv-cli",
@@ -168,7 +168,7 @@ export const PROVIDER_AUTH_META: ProviderAuthMeta[] = [
     displayName: "Google Flow",
     authKind: "oauth-file",
     // FlowProxy video/image generation credits across managed Google accounts.
-    displayPriority: -4,
+    displayPriority: -5,
     category: "media",
     dispatchable: false,
     nonDispatchReason: "not a model-dispatch channel — quota is Google Flow generation credits",
@@ -182,7 +182,7 @@ export const PROVIDER_AUTH_META: ProviderAuthMeta[] = [
     slug: "dreamina",
     displayName: "Dreamina",
     authKind: "oauth-file",
-    displayPriority: -3,
+    displayPriority: -4,
     category: "media",
     cliSource: "dreamina-cli",
     cliLoginHint: "登录一次官方 CLI：`dreamina login`（配额查询直接复用 CLI 登录态）",
@@ -192,7 +192,7 @@ export const PROVIDER_AUTH_META: ProviderAuthMeta[] = [
     displayName: "Google Colab",
     authKind: "oauth-file",
     // GPU/TPU CU balance.
-    displayPriority: -2,
+    displayPriority: -3,
     category: "media",
     dispatchable: false,
     nonDispatchReason: "not a model-dispatch channel — quota is Colab compute units",
@@ -204,12 +204,30 @@ export const PROVIDER_AUTH_META: ProviderAuthMeta[] = [
     displayName: "Suno",
     authKind: "oauth-file",
     // Suno music generation & monthly download credits via official MCP.
-    displayPriority: -1,
+    displayPriority: -2,
     category: "media",
     dispatchable: false,
     nonDispatchReason: "not a model-dispatch channel — quota is Suno music generation & download credits",
     cliSource: "suno-mcp",
     cliLoginHint: "在 Claude Code 执行 `/mcp` 登录一次官方 Suno MCP（https://api.suno.com/mcp）",
+  },
+  {
+    slug: "elevenlabs",
+    displayName: "ElevenLabs",
+    authKind: "api-key",
+    envVar: "ELEVENLABS_API_KEY",
+    // ElevenLabs TTS/audio generation credits + monthly reset timestamp.
+    displayPriority: -1,
+    category: "media",
+    dispatchable: false,
+    nonDispatchReason: "not a model-dispatch channel — quota is ElevenLabs TTS/audio generation credits",
+    fields: [
+      {
+        key: "apiKey",
+        label: "API Key",
+        hint: "elevenlabs.io → Profile → API Keys（需含 user_read 权限；本机 ~/.shell_env 有 ELEVENLABS_API_KEY 可一键导入）",
+      },
+    ],
   },
   {
     slug: "deepseek",

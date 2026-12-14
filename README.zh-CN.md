@@ -28,7 +28,7 @@
 
 ## 亮点
 
-- 🛰 **17 家原生集成** —— Claude Code、Codex(即你 ChatGPT 套餐里的 Codex 额度)、GLM、OpenCode Go、Kimi、Antigravity、Grok、Command Code,以及 Suno(月度音乐生成积分与下载次数)、Google Flow(视频/图片生成 credits)、Google Colab(计算单元 CU)、Dreamina(即梦积分)、LibTV 和 DeepSeek、OpenRouter、AIHubMix、OrcaRouter 的按量付费余额。直连各家 HTTP 接口轮询(四处例外:Antigravity 读的是运行中编辑器自己的本地服务;Dreamina、Google Colab 与 Google Flow 由各自本机 CLI 代查——Dreamina 积分接口带签名,Colab 官方 CLI 自己持有系统钥匙串的 OAuth 登录态,`flow` CLI 负责 FlowProxy 地址、凭据与 Tailscale 代理绕过)。GitHub Copilot 在路线图上。
+- 🛰 **18 家原生集成** —— Claude Code、Codex(即你 ChatGPT 套餐里的 Codex 额度)、GLM、OpenCode Go、Kimi、Antigravity、Grok、Command Code,以及 Suno(月度音乐生成积分与下载次数)、ElevenLabs(月度语音积分、余额与重置时间)、Google Flow(视频/图片生成 credits)、Google Colab(计算单元 CU)、Dreamina(即梦积分)、LibTV 和 DeepSeek、OpenRouter、AIHubMix、OrcaRouter 的按量付费余额。直连各家 HTTP 接口轮询(四处例外:Antigravity 读的是运行中编辑器自己的本地服务;Dreamina、Google Colab 与 Google Flow 由各自本机 CLI 代查——Dreamina 积分接口带签名,Colab 官方 CLI 自己持有系统钥匙串的 OAuth 登录态,`flow` CLI 负责 FlowProxy 地址、凭据与 Tailscale 代理绕过)。GitHub Copilot 在路线图上。
 - ⚡ **近实时** —— 用量变动时约 10 秒刷新,空闲时自动降频。GLM 一超配额你几秒就看到,不是等半小时。
 - 🧭 **统一模型** —— 每个配额窗口带「类型」(session · day · week · month · balance),`5h`/`7d`/`1mo` 在每个端都按同一顺序呈现。
 - 🔀 **每个订阅独立开关** —— 停掉某个订阅即停止采集并从看板隐藏,随时在 setup 页恢复。
@@ -112,6 +112,7 @@ claude mcp add quota-watch --transport http https://<公网IP>:3737/mcp \
 | Grok | 月度 credits | 复用 `grok login` / cliproxyapi 共享的 xAI OAuth 存储(`~/.cli-proxy-api/xai-*.json`),自动刷新 |
 | Command Code | 5h session、7d weekly、1mo monthly(credits) | GOAT/Pro/Max 计划 API key（`user_…`）;每轮轮询实时读取 `~/.shell_env` 的 `$COMMANDCODE_API_KEY`（DB 值仅回退） |
 | Suno | 月度生成积分（`credits (1mo)`）+ 剩余月度下载次数（`downloads`） | 复用 Claude Code 登录的官方 Suno MCP OAuth 令牌直调 `https://api.suno.com/mcp`（`account-usage`），支持 RFC 8707 自动续期 |
+| ElevenLabs | 月度语音积分（`credits (1mo)`，含精确重置时间）+ 剩余积分余额（`balance (credits)`） | API key（`xi-api-key`，需 `user_read` 权限，直调 `GET /v1/user/subscription`）；每轮轮询实时读取 `~/.shell_env` 的 `$ELEVENLABS_API_KEY`（DB 值仅回退） |
 | Google Flow | 总 credits 余额(+ 多账号时按账号拆分子窗口) | 调用本机 `flow` CLI（`flow credits --detail`），由 CLI 自己读取 `FLOWPROXY_URL`、`~/.shell_env` 中的 `FLOWPROXY_API_KEY` 与 Tailscale 直连配置 |
 | Google Colab | Compute Units (CU) 余额(+ 运行中实例数与每小时消耗速率) | 复用官方 `colab` CLI（`google-colab-cli`），直接跑 `colab --auth oauth2 usage`，由官方 CLI 自己负责钥匙串读写、续期与查询 |
 | Dreamina | 积分余额(+ VIP 档位) | 复用官方 `dreamina` CLI 自己的 OAuth 登录态——积分 API 带请求签名,只有二进制能签,适配器跑 `dreamina user_credit` |
