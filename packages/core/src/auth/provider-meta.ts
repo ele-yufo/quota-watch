@@ -155,7 +155,7 @@ export const PROVIDER_AUTH_META: ProviderAuthMeta[] = [
     displayName: "LibTV",
     authKind: "oauth-file",
     // Media & GPU display order (pinned above PAYG):
-    // LibTV (-6) → Google Flow (-5) → Dreamina (-4) → Google Colab (-3) → Suno (-2) → ElevenLabs (-1).
+    // LibTV (-6) → Google Flow (-5) → Dreamina (-4) → Google Colab (-3) → ElevenLabs (-2) → Suno (-1).
     displayPriority: -6,
     category: "media",
     dispatchable: false,
@@ -200,24 +200,12 @@ export const PROVIDER_AUTH_META: ProviderAuthMeta[] = [
     cliLoginHint: "登录一次官方 CLI：`colab usage`（自动复用本机 OAuth 凭据）",
   },
   {
-    slug: "suno",
-    displayName: "Suno",
-    authKind: "oauth-file",
-    // Suno music generation & monthly download credits via official MCP.
-    displayPriority: -2,
-    category: "media",
-    dispatchable: false,
-    nonDispatchReason: "not a model-dispatch channel — quota is Suno music generation & download credits",
-    cliSource: "suno-mcp",
-    cliLoginHint: "在 Claude Code 执行 `/mcp` 登录一次官方 Suno MCP（https://api.suno.com/mcp）",
-  },
-  {
     slug: "elevenlabs",
     displayName: "ElevenLabs",
     authKind: "api-key",
     envVar: "ELEVENLABS_API_KEY",
     // ElevenLabs TTS/audio generation credits + monthly reset timestamp.
-    displayPriority: -1,
+    displayPriority: -2,
     category: "media",
     dispatchable: false,
     nonDispatchReason: "not a model-dispatch channel — quota is ElevenLabs TTS/audio generation credits",
@@ -228,6 +216,18 @@ export const PROVIDER_AUTH_META: ProviderAuthMeta[] = [
         hint: "elevenlabs.io → Profile → API Keys（需含 user_read 权限；本机 ~/.shell_env 有 ELEVENLABS_API_KEY 可一键导入）",
       },
     ],
+  },
+  {
+    slug: "suno",
+    displayName: "Suno",
+    authKind: "oauth-file",
+    // Suno music generation & monthly download credits via official MCP.
+    displayPriority: -1,
+    category: "media",
+    dispatchable: false,
+    nonDispatchReason: "not a model-dispatch channel — quota is Suno music generation & download credits",
+    cliSource: "suno-mcp",
+    cliLoginHint: "在 Claude Code 执行 `/mcp` 登录一次官方 Suno MCP（https://api.suno.com/mcp）",
   },
   {
     slug: "deepseek",
