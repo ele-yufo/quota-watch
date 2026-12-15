@@ -20,7 +20,7 @@ function WindowRow({ snap }: { snap: LatestSnapshot }) {
   const usage = formatUsage(snap.used, snap.total, snap.unit);
   const head = isBalance
     ? { value: formatBalance(Math.max(0, snap.total - snap.used), snap.unit), sub: "" }
-    : headline(usedPct, snap.used, snap.unit);
+    : headline(snap.remainingPct, snap.used, snap.unit);
 
   return (
     <div>

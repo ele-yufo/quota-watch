@@ -13,14 +13,16 @@ const TABS: Array<{ id: ProviderCategory; label: string; kicker: string }> = [
   { id: "gpu", label: "GPU", kicker: "compute · cloud" },
 ];
 
-/** True when a channel needs attention (dead login, collector failure, or <10% left). */
+/** True when a channel needs attention (dead login, collector failure, or <10% left).
+ *  Network-path failures still count: the row names them "网络不通", but the
+ *  data is stale and a balance-only tab (GPU) has no percentage alert to fall
+ *  back on. A rate-limited channel is a wait, not a failure. */
 function cardNeedsAttention(card: CardData): boolean {
   if (card.poll?.lastStatus === "auth_expired") return true;
   if (
     card.poll &&
     card.poll.lastStatus !== "ok" &&
-    card.poll.lastStatus !== "rate_limited" &&
-    !card.poll.network
+    card.poll.lastStatus !== "rate_limited"
   ) {
     return true;
   }
@@ -73,7 +75,9 @@ export function MagazineDashboard({
           {TABS.map((tab, idx) => {
             const selected = tab.id === activeTab;
             const group = cards.filter((c) => c.category === tab.id);
-            const alert = !selected && group.some(cardNeedsAttention);
+            // Show the badge on the active tab too: the dot is the tab's own
+            // status, not just a nudge from a neighbouring section.
+            const alert = group.some(cardNeedsAttention);
             return (
               <button
                 key={tab.id}

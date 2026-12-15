@@ -5,7 +5,9 @@ import { windowKindLabel } from "@/lib/types";
 import { InkBand } from "./InkBand";
 import {
   formatBalance,
+  formatCount,
   formatResetCountdown,
+  formatUsedPct,
   INK_TEXT,
   statusFromRemaining,
 } from "@/lib/format";
@@ -27,6 +29,14 @@ import {
 
 const INLINE_WINDOWS = 4;
 
+/** Inline balance text. Credits use the compact "cr" suffix the drawer already
+ *  uses in its totals ("of 92.0k cr"), so long balances like "11.9k credits"
+ *  fit the narrow window column on one line instead of wrapping. */
+function inlineBalance(remaining: number, unit: string): string {
+  if (unit === "credits") return `${formatCount(remaining)} cr`;
+  return formatBalance(remaining, unit);
+}
+
 /** Compact inline window cell: kind chip + used% + small ink band + reset.
  *  Balance windows show the remaining amount instead of a percentage. */
 function WindowCell({ snap }: { snap: LatestSnapshot }) {
@@ -34,35 +44,39 @@ function WindowCell({ snap }: { snap: LatestSnapshot }) {
   const usedPct = 100 - snap.remainingPct;
   const level = statusFromRemaining(snap.remainingPct);
   const reset = formatResetCountdown(snap.resetAt);
+  const label = `${windowKindLabel(snap.windowKind)} · ${snap.windowName}`;
 
   return (
     <div className="min-w-0 flex-1">
-      <div className="flex items-baseline justify-between gap-2">
-        <span className="font-mono text-[9px] tracking-[0.16em] uppercase text-ink-3 truncate">
+      <div className="flex items-baseline justify-between gap-1.5">
+        <span
+          className="font-mono text-[9px] tracking-[0.1em] uppercase text-ink-3 truncate"
+          title={label}
+        >
           <span className="text-ink-2">{windowKindLabel(snap.windowKind)}</span>
           {" · "}
           {snap.windowName}
         </span>
-        <span className="font-mono text-[9px] tracking-[0.08em] text-ink-4 whitespace-nowrap">
+        <span className="shrink-0 font-mono text-[9px] tracking-[0.08em] text-ink-4 whitespace-nowrap">
           {reset ? `↻ ${reset}` : ""}
         </span>
       </div>
-      <div className="flex items-baseline gap-1.5 mt-0.5">
+      <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 mt-0.5">
         <span
-          className={`font-serif font-semibold tnum leading-none text-[20px] sm:text-[24px] ${INK_TEXT[level]}`}
+          className={`whitespace-nowrap font-serif font-semibold tnum leading-none text-[20px] sm:text-[24px] ${INK_TEXT[level]}`}
           style={{ letterSpacing: "-0.03em" }}
         >
-          {isBalance ? formatBalance(Math.max(0, snap.total - snap.used), snap.unit) : usedPct.toFixed(0)}
+          {isBalance ? inlineBalance(Math.max(0, snap.total - snap.used), snap.unit) : formatUsedPct(snap.remainingPct)}
         </span>
         {!isBalance && (
           <span
-            className={`font-serif leading-none ${INK_TEXT[level]}`}
+            className={`shrink-0 font-serif leading-none ${INK_TEXT[level]}`}
             style={{ fontSize: 12 }}
           >
             %
           </span>
         )}
-        <span className="font-mono text-[9px] tracking-[0.1em] uppercase text-ink-4 ml-0.5">
+        <span className="shrink-0 font-mono text-[9px] tracking-[0.1em] uppercase text-ink-4 ml-0.5 whitespace-nowrap">
           {isBalance ? "剩余" : "used"}
         </span>
       </div>
@@ -101,7 +115,7 @@ export function ProviderRow({ card, onOpen }: ProviderRowProps) {
       }
       role={clickable ? "button" : undefined}
       tabIndex={clickable ? 0 : undefined}
-      className={`group relative grid grid-cols-1 gap-3 px-4 py-4 md:grid-cols-[minmax(130px,180px)_1fr_1fr_1fr_1fr_auto] md:items-center md:gap-5 md:px-5 bg-paper border-t border-line-soft ${
+      className={`group relative grid grid-cols-1 gap-3 px-4 py-4 lg:grid-cols-[minmax(130px,180px)_1fr_1fr_1fr_1fr_auto] lg:items-center lg:gap-5 lg:px-5 bg-paper border-t border-line-soft ${
         clickable
           ? "cursor-pointer transition-colors hover:bg-paper-2 focus:outline-none focus:bg-paper-2"
           : ""
@@ -151,19 +165,19 @@ export function ProviderRow({ card, onOpen }: ProviderRowProps) {
       </div>
 
       {/* Windows: session → week → month, columns aligned across rows.
-          Below md the cells form their own 2-col grid instead of squeezing
+          Below lg the cells form their own 2-col grid instead of squeezing
           four windows into ~70px columns that overlap. */}
       {card.primary ? (
-        <div className="grid grid-cols-2 gap-3 md:contents">
+        <div className="grid grid-cols-2 gap-3 lg:contents">
           {inline.map((w) => (
             <WindowCell key={w.windowName} snap={w} />
           ))}
           {padding.map((_, i) => (
-            <div key={`pad-${i}`} aria-hidden className="hidden md:block" />
+            <div key={`pad-${i}`} aria-hidden className="hidden lg:block" />
           ))}
         </div>
       ) : (
-        <div className="md:col-span-4 py-2 text-left md:text-center">
+        <div className="lg:col-span-4 py-2 text-left lg:text-center">
           <p className="font-serif italic text-[12px] text-ink-3">等待采集</p>
           <p className="font-mono text-[9px] text-ink-4 mt-0.5">该渠道暂无采集数据</p>
         </div>
@@ -171,14 +185,14 @@ export function ProviderRow({ card, onOpen }: ProviderRowProps) {
 
       {/* Reset countdown for the most-at-risk window + open affordance */}
       {card.primary ? (
-        <div className="flex items-baseline gap-3 md:block md:text-right whitespace-nowrap">
+        <div className="flex items-baseline gap-3 lg:block lg:text-right whitespace-nowrap">
           <div className="font-mono text-[9px] tracking-[0.14em] uppercase text-ink-3">
             reset
           </div>
           <div className="font-mono text-[11px] tracking-[0.06em] text-ink-2 tnum">
             {formatResetCountdown(card.primary.resetAt) ?? "—"}
           </div>
-          <div className="font-mono text-[9px] tracking-[0.12em] uppercase text-ink-4 md:mt-0.5 group-hover:text-ink-2">
+          <div className="font-mono text-[9px] tracking-[0.12em] uppercase text-ink-4 lg:mt-0.5 group-hover:text-ink-2">
             details →
           </div>
         </div>

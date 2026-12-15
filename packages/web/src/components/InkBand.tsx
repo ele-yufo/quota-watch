@@ -1,4 +1,5 @@
 import type { StatusLevel } from "@/lib/types";
+import { formatUsedPctValue } from "@/lib/format";
 
 /**
  * A block of printed ink — not a UI progress bar. The consumed portion is
@@ -24,7 +25,7 @@ export function InkBand({ usedPct, level, variant = "hero" }: InkBandProps) {
     <div
       className={`w-full bg-ink/[0.05] ${variant === "hero" ? "h-[14px]" : "h-[8px]"}`}
       role="img"
-      aria-label={`${w.toFixed(0)}% consumed`}
+      aria-label={`${formatUsedPctValue(w)}% consumed`}
     >
       <span
         className="block h-full transition-[width] duration-500 ease-out"

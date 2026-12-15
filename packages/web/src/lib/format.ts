@@ -33,7 +33,11 @@ export function formatUsage(
     case "cu":
       return { used: used.toFixed(2), total: total.toFixed(2), suffix: "CU" };
     case "percent":
-      return { used: used.toFixed(0) + "%", total: total.toFixed(0) + "%", suffix: "" };
+      return {
+        used: formatUsedPctValue(used) + "%",
+        total: total.toFixed(0) + "%",
+        suffix: "",
+      };
     case "tokens":
     case "requests":
     case "credits":
@@ -43,16 +47,32 @@ export function formatUsage(
   }
 }
 
+/** Used % from an already-computed used figure. Between 99.5% and 100% keep
+ *  one decimal (capped at 99.9) so a live remainder never reads as exhausted —
+ *  e.g. 0.02% left reads 99.9, not 100. */
+export function formatUsedPctValue(usedPct: number): string {
+  const used = Math.max(0, Math.min(100, usedPct));
+  if (used >= 99.5 && used < 100) {
+    return Math.min(99.9, Math.round(used * 10) / 10).toFixed(1);
+  }
+  return used.toFixed(0);
+}
+
+/** Used % for display from remainingPct. */
+export function formatUsedPct(remainingPct: number): string {
+  return formatUsedPctValue(100 - remainingPct);
+}
+
 /** The hero number — shows USED (usage), not remaining:
  *  used % for ratio units, used $ for usd. Users read consumption, not leftover. */
 export function headline(
-  usedPct: number,
+  remainingPct: number,
   used: number,
   unit: string,
 ): { value: string; sub: string } {
   if (unit === "usd") return { value: "$" + used.toFixed(2), sub: "" };
   if (unit === "cny") return { value: "¥" + used.toFixed(2), sub: "" };
-  return { value: usedPct.toFixed(0), sub: "%" };
+  return { value: formatUsedPct(remainingPct), sub: "%" };
 }
 
 /** Balance windows headline the REMAINING amount, not consumption. */
