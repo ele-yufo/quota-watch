@@ -23,6 +23,7 @@ import {
   grokTokensPath,
   invalidateClaudeKeychainCache,
   invalidateSunoKeychainCache,
+  sunoAntigravityTokensPath,
 } from "./credential-source.js";
 
 /** Refresh HTTP timeout — a hung token endpoint must not wedge the poll loop. */
@@ -79,6 +80,120 @@ function findSunoMcpEntry(
     }
   }
   return null;
+}
+
+// ── Suno: Antigravity's MCP OAuth token store ──────────────────────────
+// Besides Claude Code's credentials, Antigravity keeps its own Suno MCP
+// login in ~/.gemini/antigravity-cli/mcp_oauth_tokens.json:
+//   { "https://api.suno.com/mcp": {
+//       client_id, token_url, auth_style,
+//       token: { access_token, refresh_token, expiry, expires_in } } }
+// The flat access_token shape the reader used to expect never matched this
+// file, so a valid Antigravity login was invisible and only Claude Code's
+// older token was used (dead refresh token → "login expired").
+const SUNO_MCP_RESOURCE = "https://api.suno.com/mcp";
+const SUNO_TOKEN_URL = "https://studio-api-prod.suno.com/api/v2/external/oauth/token/";
+
+interface SunoAntigravitySource {
+  path: string;
+  key: string;
+  token: Record<string, unknown>;
+  refreshToken: string;
+  expiresAt: number;
+  clientId: string;
+  tokenUrl: string;
+}
+
+function readSunoAntigravitySource(): SunoAntigravitySource | null {
+  const path = sunoAntigravityTokensPath();
+  let raw: Record<string, unknown>;
+  try {
+    raw = JSON.parse(readFileSync(path, "utf-8")) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+  for (const [key, value] of Object.entries(raw)) {
+    if (!key.includes("api.suno.com/mcp") || !value || typeof value !== "object") continue;
+    const entry = value as Record<string, unknown>;
+    const token =
+      entry.token && typeof entry.token === "object"
+        ? (entry.token as Record<string, unknown>)
+        : null;
+    if (!token) continue;
+    const refreshToken = token.refresh_token ?? token.refreshToken;
+    if (typeof refreshToken !== "string" || !refreshToken) continue;
+    const expiry = token.expiry ?? token.expires_at ?? token.expiresAt;
+    let expiresAt = -Infinity;
+    if (typeof expiry === "number" && Number.isFinite(expiry)) {
+      expiresAt = expiry > 1e12 ? expiry : expiry * 1000;
+    } else if (typeof expiry === "string") {
+      const ms = Date.parse(expiry);
+      if (Number.isFinite(ms)) expiresAt = ms;
+    }
+    const clientId = entry.client_id ?? entry.clientId;
+    const tokenUrl = entry.token_url ?? entry.tokenUrl;
+    return {
+      path,
+      key,
+      token,
+      refreshToken,
+      expiresAt,
+      clientId:
+        typeof clientId === "string" && clientId
+          ? clientId
+          : "https://antigravity.google/oauth/client-metadata.json",
+      tokenUrl: typeof tokenUrl === "string" && tokenUrl ? tokenUrl : SUNO_TOKEN_URL,
+    };
+  }
+  return null;
+}
+
+/** Refresh Antigravity's Suno token and write it back into its nested
+ *  `token` object, compare-and-swap on the refresh token we exchanged. */
+async function refreshSunoAntigravity(
+  source: SunoAntigravitySource,
+  spec: RefreshSpec,
+): Promise<RefreshedTokens | null> {
+  const refreshed = await refreshWithSpec(
+    {
+      ...spec,
+      tokenUrl: source.tokenUrl,
+      clientId: source.clientId,
+      extraBody: { resource: SUNO_MCP_RESOURCE },
+      bodyKind: "form",
+    },
+    source.refreshToken,
+    source.clientId,
+  );
+  if (!refreshed) return null;
+
+  try {
+    const nowRaw = JSON.parse(readFileSync(source.path, "utf-8")) as Record<string, unknown>;
+    const nowEntry = nowRaw[source.key];
+    if (!nowEntry || typeof nowEntry !== "object") return refreshed;
+    const entry = nowEntry as Record<string, unknown>;
+    const token =
+      entry.token && typeof entry.token === "object"
+        ? (entry.token as Record<string, unknown>)
+        : null;
+    if (!token || token.refresh_token !== source.refreshToken) {
+      // Another process (Antigravity itself) rotated it mid-flight: keep
+      // their file state; our in-memory tokens are still good for this poll.
+      return refreshed;
+    }
+    token.access_token = refreshed.accessToken;
+    token.refresh_token = refreshed.refreshToken;
+    token.expiry = new Date(refreshed.expiresAt).toISOString();
+    if (typeof token.expires_in === "number") {
+      token.expires_in = Math.max(1, Math.round((refreshed.expiresAt - Date.now()) / 1000));
+    }
+    const tmp = `${source.path}.qw-tmp-${process.pid}`;
+    writeFileSync(tmp, JSON.stringify(nowRaw, null, 2), { mode: 0o600 });
+    renameSync(tmp, source.path);
+  } catch {
+    // best effort — the refreshed token still works for this poll
+  }
+  return refreshed;
 }
 
 // NOTE: scope is intentionally NOT sent — platform.claude.com returns HTTP 400
@@ -415,6 +530,18 @@ export async function refreshAndPersist(providerSlug: string): Promise<Refreshed
       } catch {
         /* keychain blob unparseable — keep file source if any */
       }
+    }
+  }
+  // Suno has a second OAuth store: Antigravity's MCP token file. Use whichever
+  // login is fresher so a stale Claude Code entry with a dead refresh token
+  // cannot shadow Antigravity's live one.
+  if (spec.slug === "suno") {
+    const claudeExp =
+      raw && rt && spec.readExpiresAt ? (spec.readExpiresAt(raw) ?? -Infinity) : -Infinity;
+    const agy = readSunoAntigravitySource();
+    if (agy && agy.expiresAt >= claudeExp) {
+      const refreshed = await refreshSunoAntigravity(agy, spec);
+      if (refreshed) return refreshed;
     }
   }
   if (!raw || !rt) return null;

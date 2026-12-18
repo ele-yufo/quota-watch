@@ -218,7 +218,7 @@ export const PROVIDER_AUTH_META: ProviderAuthMeta[] = [
     dispatchable: false,
     nonDispatchReason: "not a model-dispatch channel — quota is Suno music generation & download credits",
     cliSource: "suno-mcp",
-    cliLoginHint: "在 Claude Code 执行 `/mcp` 登录一次官方 Suno MCP（https://api.suno.com/mcp）",
+    cliLoginHint: "在 Claude Code 或 Antigravity 的 MCP 里登录一次 Suno（https://api.suno.com/mcp）",
   },
   {
     slug: "colab",

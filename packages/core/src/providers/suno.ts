@@ -4,8 +4,11 @@
  *
  * Reuses the official Suno MCP OAuth token stored by Claude Code (in
  * `~/.claude/.credentials.json` or macOS Keychain `Claude Code-credentials`
- * under `mcpOAuth["suno|..."]`, with Antigravity `mcp_oauth_tokens.json` as
- * fallback). Proactive token refresh runs through `refresh.ts` against
+ * under `mcpOAuth["suno|..."]`) or by Antigravity
+ * (`~/.gemini/antigravity-cli/mcp_oauth_tokens.json`,
+ * `{"https://api.suno.com/mcp": {token: {access_token, refresh_token, expiry}}}`).
+ * The freshest store wins; proactive token refresh runs through `refresh.ts`
+ * (writing back to whichever store it refreshed) against
  * `https://studio-api-prod.suno.com/api/v2/external/oauth/token/` with RFC 8707
  * `resource=https://api.suno.com/mcp`.
  *
@@ -258,7 +261,7 @@ export const sunoProvider: ProviderAdapter = {
         'suno',
         config,
         'not_configured',
-        'Suno MCP OAuth login not found — sign in via `/mcp` in Claude Code (https://api.suno.com/mcp)',
+        'Suno MCP OAuth login not found — sign in via `/mcp` in Claude Code or Antigravity (https://api.suno.com/mcp)',
       );
     }
 

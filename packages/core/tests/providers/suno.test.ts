@@ -95,6 +95,33 @@ describe('parseSunoMcpOAuthJson', () => {
     });
   });
 
+  it('extracts the current nested Antigravity token shape (expiry ISO, client_id)', () => {
+    const raw = JSON.stringify({
+      'https://api.suno.com/mcp': {
+        client_id: 'https://antigravity.google/oauth/client-metadata.json',
+        token_url: 'https://studio-api-prod.suno.com/api/v2/external/oauth/token/',
+        auth_style: 1,
+        token: {
+          access_token: 'agy-nested-at',
+          token_type: 'Bearer',
+          refresh_token: 'agy-nested-rt',
+          expiry: '2026-12-18T17:21:44.500311+09:00',
+          expires_in: 900,
+        },
+      },
+    });
+    expect(parseSunoMcpOAuthJson(raw)).toEqual({
+      accessToken: 'agy-nested-at',
+      refreshToken: 'agy-nested-rt',
+      expiresAt: Date.parse('2026-12-18T17:21:44.500311+09:00'),
+      source: 'suno-mcp',
+      extra: {
+        clientId: 'https://antigravity.google/oauth/client-metadata.json',
+        serverUrl: 'https://api.suno.com/mcp',
+      },
+    });
+  });
+
   it('returns null when no suno entry is present', () => {
     expect(parseSunoMcpOAuthJson(JSON.stringify({ claudeAiOauth: { accessToken: 'x' } }))).toBeNull();
   });

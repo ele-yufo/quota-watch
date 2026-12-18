@@ -374,11 +374,31 @@ export function readLibtvCliCredentials(): ResolvedTokens | null {
   return { accessToken: envToken, source: "libtv-cli", extra: fromFile?.extra };
 }
 
+/** Expiry written in either epoch ms (Claude Code) or an ISO timestamp /
+ *  epoch-seconds field (Antigravity's `expiry`). */
+function sunoExpiryMs(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+    return value > 1e12 ? value : value > 1e9 ? value * 1000 : undefined;
+  }
+  if (typeof value === "string" && value.trim()) {
+    const ms = Date.parse(value);
+    return Number.isFinite(ms) ? ms : undefined;
+  }
+  return undefined;
+}
+
+/** Antigravity's MCP OAuth token store (`mcp_oauth_tokens.json`). */
+export function sunoAntigravityTokensPath(): string {
+  return join(homedir(), ".gemini", "antigravity-cli", "mcp_oauth_tokens.json");
+}
+
 /**
  * Parse a Claude Code credentials JSON blob (`~/.claude/.credentials.json` or
  * macOS Keychain `Claude Code-credentials`) for its Suno MCP OAuth entry
  * (`mcpOAuth["suno|..."]`). Also accepts Antigravity's `mcp_oauth_tokens.json`
- * keyed by `https://api.suno.com/mcp`.
+ * keyed by `https://api.suno.com/mcp`: its flat legacy shape and the current
+ * nested `{ token: { access_token, refresh_token, expiry }, client_id, token_url }`
+ * entry (verified live 2026-12-18).
  */
 export function parseSunoMcpOAuthJson(raw: string): ResolvedTokens | null {
   const d = JSON.parse(raw) as Record<string, unknown>;
@@ -418,16 +438,29 @@ export function parseSunoMcpOAuthJson(raw: string): ResolvedTokens | null {
   for (const [k, v] of Object.entries(d)) {
     if (!k.includes("api.suno.com/mcp") || !v || typeof v !== "object") continue;
     const entry = v as Record<string, unknown>;
-    const accessToken = (entry.accessToken ?? entry.access_token) as unknown;
+    // Current Antigravity nests the OAuth fields under `token`; older builds
+    // wrote access_token/refresh_token/expires_at flat on the entry.
+    const nested =
+      entry.token && typeof entry.token === "object"
+        ? (entry.token as Record<string, unknown>)
+        : null;
+    const src = nested ?? entry;
+    const accessToken = src.accessToken ?? src.access_token;
     if (typeof accessToken !== "string" || !accessToken) continue;
-    const refreshToken = (entry.refreshToken ?? entry.refresh_token) as unknown;
-    const expiresAt = (entry.expiresAt ?? entry.expires_at) as unknown;
+    const refreshToken = src.refreshToken ?? src.refresh_token;
+    const expiresAt = sunoExpiryMs(src.expiresAt ?? src.expires_at ?? src.expiry);
+    const extra: Record<string, string> = {};
+    const clientId = entry.clientId ?? entry.client_id;
+    if (typeof clientId === "string" && clientId) {
+      extra.clientId = clientId;
+      extra.serverUrl = k;
+    }
     return {
       accessToken,
       refreshToken: typeof refreshToken === "string" && refreshToken ? refreshToken : undefined,
-      expiresAt:
-        typeof expiresAt === "number" ? expiresAt : decodeJwtExp(accessToken),
+      expiresAt: expiresAt ?? decodeJwtExp(accessToken),
       source: "suno-mcp",
+      ...(Object.keys(extra).length > 0 ? { extra } : {}),
     };
   }
   return null;
@@ -509,7 +542,7 @@ export function readSunoMcpCredentials(): ResolvedTokens | null {
       // unreadable file — ignore
     }
   }
-  const agyFile = join(homedir(), ".gemini", "antigravity-cli", "mcp_oauth_tokens.json");
+  const agyFile = sunoAntigravityTokensPath();
   const fromAgyFile = readWithCache(agyFile, parseSunoMcpOAuthJson);
   return pickFreshestTokens([fromKeychain, fromClaudeFile, fromAgyFile]);
 }
