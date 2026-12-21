@@ -84,7 +84,8 @@ function toWindow(
   };
 }
 
-// Out-of-range values (e.g. a ns timestamp) make toISOString() throw and
+// resetAt=0 means no reset instant (live GOAT fiveHour response), and
+// out-of-range values (e.g. a ns timestamp) make toISOString() throw and
 // would take down the whole poll — drop the reset instant, keep the window.
 function epochMsToIso(ms: number | undefined): string | null {
   if (ms == null || !Number.isFinite(ms) || ms <= 0) return null;
@@ -117,7 +118,7 @@ function monthlyWindow(
   // fabricate a fully-spent monthly pool out of a missing field.
   if (cap == null || monthlyCredits == null) return null;
   const remaining = Number(monthlyCredits);
-  if (!Number.isFinite(remaining) || remaining > cap) return null;
+  if (!Number.isFinite(remaining) || remaining < 0 || remaining > cap) return null;
   const used = Math.max(0, cap - remaining);
   return {
     name: 'monthly (1mo)',

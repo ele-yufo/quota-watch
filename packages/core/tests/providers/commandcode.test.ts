@@ -23,7 +23,7 @@ const mockCreditsResponse = {
   windowLimits: {
     limited: true,
     exceeded: null,
-    fiveHour: { used: 0.00019565, cap: 14, exceeded: false, resetAt: 1790620631388 },
+    fiveHour: { used: 0, cap: 14, exceeded: false, resetAt: 0 },
     weekly: { used: 0.00019565, cap: 35, exceeded: false, resetAt: 1791207431388 },
   },
   sandboxAccess: false,
@@ -105,11 +105,11 @@ describe('commandcodeProvider', () => {
     const [session, weekly, monthly] = result.windows;
     expect(session!.name).toBe('session (5h)');
     expect(session!.kind).toBe('session');
-    expect(session!.used).toBeCloseTo(0.00019565, 8);
+    expect(session!.used).toBe(0);
     expect(session!.total).toBe(14);
     expect(session!.unit).toBe('credits');
-    // epoch ms → ISO
-    expect(session!.resetAt).toBe(new Date(1790620631388).toISOString());
+    // resetAt=0 (live GOAT 5h response when no reset instant applies) → null
+    expect(session!.resetAt).toBeNull();
 
     expect(weekly!.name).toBe('weekly (7d)');
     expect(weekly!.kind).toBe('week');
@@ -150,6 +150,23 @@ describe('commandcodeProvider', () => {
     const result = await commandcodeProvider.fetchQuota(makeConfig());
     expect(result.status).toBe('ok');
     expect(result.plan).toBe('enterprise-custom');
+    expect(result.windows.map((w) => w.name)).toEqual(['session (5h)', 'weekly (7d)']);
+  });
+
+  it('skips monthly when remaining monthlyCredits is negative', async () => {
+    vi.stubGlobal(
+      'fetch',
+      mockFetchSequence([
+        {
+          ...mockCreditsResponse,
+          credits: { ...mockCreditsResponse.credits, monthlyCredits: -1 },
+        },
+        mockSubscriptionsResponse,
+      ]),
+    );
+
+    const result = await commandcodeProvider.fetchQuota(makeConfig());
+    expect(result.status).toBe('ok');
     expect(result.windows.map((w) => w.name)).toEqual(['session (5h)', 'weekly (7d)']);
   });
 
