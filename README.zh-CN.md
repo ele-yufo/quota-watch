@@ -31,7 +31,7 @@
 - 🛰 **19 家原生集成** —— Claude Code、Codex(即你 ChatGPT 套餐里的 Codex 额度)、GLM、OpenCode Go、Kimi、Antigravity、Grok、Command Code,以及 Suno(月度音乐生成积分与下载次数)、ElevenLabs(月度语音积分、余额与重置时间)、Google Flow(视频/图片生成 credits)、Google Colab(计算单元 CU)、AutoDL(按量 GPU 余额与运行中实例速率)、Dreamina(即梦积分)、LibTV 和 DeepSeek、OpenRouter、AIHubMix、OrcaRouter 的按量付费余额。直连各家 HTTP 接口轮询(四处官方 CLI 代查例外:Antigravity 走官方 `agy usage --json`,Dreamina 积分接口带签名走 `dreamina user_credit`,Colab 官方 CLI 自己持有系统钥匙串的 OAuth 登录态,`flow` CLI 负责 FlowProxy 地址、凭据与 Tailscale 代理绕过)。GitHub Copilot 在路线图上。
 - ⚡ **近实时** —— 用量变动时约 10 秒刷新,空闲时自动降频。GLM 一超配额你几秒就看到,不是等半小时。
 - 🧭 **统一模型** —— 每个配额窗口带「类型」(session · day · week · month · balance),`5h`/`7d`/`1mo` 在每个端都按同一顺序呈现。
-- 🔀 **每个订阅独立开关** —— 停掉某个订阅即停止采集并从看板隐藏,随时在 setup 页恢复。
+- 🔀 **每个订阅独立开关** —— 停掉某个订阅即停止采集并从看板、CLI 与 MCP 隐藏,随时在 setup 页恢复。
 - 🎨 **单一 Magazine 仪表盘** —— 编辑印刷风排版,分「LLM」「Media」「GPU」三个页签,一个确定的设计,无主题切换器。
 - 🤖 **MCP Server** —— agent 经 stdio 或 HTTPS 查询配额状态、拿按余量排序的派单建议。
 - 🔒 **本地优先、隐私** —— SQLite 存本机;凭据只用于调各家自己的接口,从不上传任何地方。

@@ -79,7 +79,7 @@ function horizontalLine(left: string, mid: string, right: string, width: number)
 
 // ── Render ─────────────────────────────────────────────────────────────
 
-function render(rows: WindowRow[]): void {
+function render(rows: WindowRow[], pausedOnly = false): void {
   const WIDTH = 60;
 
   // Clear screen and move cursor to home
@@ -107,8 +107,13 @@ function render(rows: WindowRow[]): void {
 
   if (rows.length === 0) {
     lines.push(boxLine('', WIDTH));
-    lines.push(boxLine(chalk.yellow('  No data yet.'), WIDTH));
-    lines.push(boxLine(chalk.dim('  Run: quota-watch daemon start'), WIDTH));
+    if (pausedOnly) {
+      lines.push(boxLine(chalk.yellow('  No active providers.'), WIDTH));
+      lines.push(boxLine(chalk.dim('  Enable channels in /setup'), WIDTH));
+    } else {
+      lines.push(boxLine(chalk.yellow('  No data yet.'), WIDTH));
+      lines.push(boxLine(chalk.dim('  Run: quota-watch daemon start'), WIDTH));
+    }
     lines.push(boxLine('', WIDTH));
   } else {
     // Group rows by provider
@@ -244,9 +249,13 @@ export function dashboardCommand(program: Command): void {
         if (!running) return;
 
         try {
-          // Same view as the dashboard: windows hidden in config.json stay out.
-          const rows = withoutHiddenWindows(db.getLatestSnapshots(), loadAppConfig().hiddenWindows);
-          render(rows);
+          // Same view as the dashboard: paused providers and windows hidden
+          // in config.json stay out (an off switch means neither polled nor shown).
+          const providers = db.listProviders();
+          const enabledIds = new Set(providers.filter((p) => p.enabled).map((p) => p.id));
+          const rows = withoutHiddenWindows(db.getLatestSnapshots(), loadAppConfig().hiddenWindows)
+            .filter((r) => enabledIds.has(r.providerId));
+          render(rows, !providers.some((p) => p.enabled));
         } catch (err) {
           process.stdout.write(CLEAR_SCREEN + CURSOR_HOME);
           console.error(chalk.red(`Error reading data: ${err instanceof Error ? err.message : String(err)}`));

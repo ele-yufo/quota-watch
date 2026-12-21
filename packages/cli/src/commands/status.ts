@@ -23,8 +23,12 @@ export function statusCommand(program: Command): void {
       const db = new QuotaDB(dbPath);
 
       try {
-        // Same view as the dashboard: windows hidden in config.json stay out.
-        let rows = withoutHiddenWindows(db.getLatestSnapshots(), loadAppConfig().hiddenWindows);
+        // Same view as the dashboard: paused providers and windows hidden in
+        // config.json stay out (an off switch means neither polled nor shown).
+        const providers = db.listProviders();
+        const enabledIds = new Set(providers.filter((p) => p.enabled).map((p) => p.id));
+        let rows = withoutHiddenWindows(db.getLatestSnapshots(), loadAppConfig().hiddenWindows)
+          .filter((r) => enabledIds.has(r.providerId));
         if (opts.provider) {
           // Users type slugs or the 8-char prefix shown by `config list` —
           // exact-UUID-only matching made this flag silently return nothing.
@@ -38,8 +42,25 @@ export function statusCommand(program: Command): void {
         }
 
         if (rows.length === 0) {
+          const wanted = opts.provider?.toLowerCase();
+          const matches = (p: { id: string; provider: string }) =>
+            !wanted ||
+            p.id.toLowerCase() === wanted ||
+            p.id.toLowerCase().startsWith(wanted) ||
+            p.provider.toLowerCase() === wanted;
+          const pausedOnly =
+            providers.some((p) => !p.enabled && matches(p)) &&
+            !providers.some((p) => p.enabled && matches(p));
+          const message = pausedOnly
+            ? opts.provider
+              ? 'Provider is paused — enable it in /setup'
+              : 'No active providers — enable channels in /setup'
+            : 'No data. Run: quota-watch daemon start';
           if (opts.json) {
-            console.log(JSON.stringify({ snapshots: [], message: 'No data. Run: quota-watch daemon start' }, null, 2));
+            console.log(JSON.stringify({ snapshots: [], message }, null, 2));
+          } else if (pausedOnly) {
+            console.log(chalk.yellow(opts.provider ? 'Provider is paused.' : 'No active providers.'));
+            console.log(chalk.dim('Enable channels in'), chalk.bold('/setup'));
           } else {
             console.log(chalk.yellow('No data yet.'));
             console.log(chalk.dim('Run:'), chalk.bold('quota-watch daemon start'));
