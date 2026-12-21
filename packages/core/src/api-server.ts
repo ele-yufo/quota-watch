@@ -127,16 +127,18 @@ export function buildQuotaResponse(
   const providers = db.listProviders();
   // Hidden windows go before the per-provider grouping, so the display tier
   // and the window list below both see the same set.
-  const snapshots = sortSnapshotsForDisplay(
-    withoutHiddenWindows(db.getLatestSnapshots(), hiddenWindows),
-  );
+  const allSnapshots = db.getLatestSnapshots();
+  const snapshots = sortSnapshotsForDisplay(withoutHiddenWindows(allSnapshots, hiddenWindows));
   const byPid = new Map<string, typeof snapshots>();
   for (const s of snapshots) {
     const arr = byPid.get(s.providerId) ?? [];
     arr.push(s);
     byPid.set(s.providerId, arr);
   }
-  return sortProvidersForDisplay(providers, snapshots).map((p) => {
+  const hidden = db.hiddenFallbackProviderIds(allSnapshots);
+  return sortProvidersForDisplay(providers, snapshots)
+    .filter((p) => !hidden.has(p.id))
+    .map((p) => {
       const poll = db.getPollState(p.id);
       return {
     providerId: p.id,

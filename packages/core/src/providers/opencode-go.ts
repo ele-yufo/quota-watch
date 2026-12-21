@@ -134,9 +134,26 @@ export function meterToWindows(meters: Record<string, GoMeter> | undefined): Quo
     const m = meters?.[meter];
     const limitMicro = Number(m?.limitMicroCents);
     const usedMicro = Number(m?.usedMicroCents ?? 0);
-    // No limit = no window to render (a 0/negative limit is not "unlimited").
-    if (!m || !Number.isFinite(limitMicro) || limitMicro <= 0) return [];
+    // A missing/malformed limit is no window to render; an explicit zero (or
+    // negative) limit is an exhausted meter, not "unlimited" — keep it as a
+    // 0/0 window so the fallback decision can see exhaustion.
+    if (!m || !Number.isFinite(limitMicro)) return [];
     if (!Number.isFinite(usedMicro)) return [];
+    if (limitMicro <= 0) {
+      return [
+        {
+          name,
+          kind,
+          used: 0,
+          total: 0,
+          unit: 'usd',
+          remaining: 0,
+          remainingPct: 0,
+          resetAt: typeof m.resetsAt === 'string' ? m.resetsAt : null,
+          unlimited: false,
+        },
+      ];
+    }
     const totalUsd = limitMicro / 1e8;
     const usedUsd = Math.max(0, usedMicro) / 1e8;
     const round2 = (v: number): number => Math.round(v * 100) / 100;

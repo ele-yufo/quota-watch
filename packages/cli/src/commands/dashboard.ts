@@ -79,7 +79,7 @@ function horizontalLine(left: string, mid: string, right: string, width: number)
 
 // ── Render ─────────────────────────────────────────────────────────────
 
-function render(rows: WindowRow[], pausedOnly = false): void {
+function render(rows: WindowRow[], pausedOnly = false, pollError?: string): void {
   const WIDTH = 60;
 
   // Clear screen and move cursor to home
@@ -110,6 +110,9 @@ function render(rows: WindowRow[], pausedOnly = false): void {
     if (pausedOnly) {
       lines.push(boxLine(chalk.yellow('  No active providers.'), WIDTH));
       lines.push(boxLine(chalk.dim('  Enable channels in /setup'), WIDTH));
+    } else if (pollError) {
+      lines.push(boxLine(chalk.red('  Collection failed:'), WIDTH));
+      lines.push(boxLine(chalk.dim(`  ${pollError}`), WIDTH));
     } else {
       lines.push(boxLine(chalk.yellow('  No data yet.'), WIDTH));
       lines.push(boxLine(chalk.dim('  Run: quota-watch daemon start'), WIDTH));
@@ -253,9 +256,20 @@ export function dashboardCommand(program: Command): void {
           // in config.json stay out (an off switch means neither polled nor shown).
           const providers = db.listProviders();
           const enabledIds = new Set(providers.filter((p) => p.enabled).map((p) => p.id));
-          const rows = withoutHiddenWindows(db.getLatestSnapshots(), loadAppConfig().hiddenWindows)
-            .filter((r) => enabledIds.has(r.providerId));
-          render(rows, !providers.some((p) => p.enabled));
+          const allSnapshots = db.getLatestSnapshots();
+          const snapshots = withoutHiddenWindows(allSnapshots, loadAppConfig().hiddenWindows);
+          const hiddenIds = db.hiddenFallbackProviderIds(allSnapshots);
+          const rows = snapshots.filter(
+            (r) => enabledIds.has(r.providerId) && !hiddenIds.has(r.providerId),
+          );
+          const visibleProviders = providers.filter((p) => p.enabled && !hiddenIds.has(p.id));
+          const pollError = rows.length === 0
+            ? visibleProviders
+                .map((p) => db.getPollState(p.id))
+                .find((ps) => ps && ps.lastStatus !== 'ok' && ps.lastStatus !== 'rate_limited' && ps.lastError)
+                ?.lastError ?? undefined
+            : undefined;
+          render(rows, visibleProviders.length === 0, pollError);
         } catch (err) {
           process.stdout.write(CLEAR_SCREEN + CURSOR_HOME);
           console.error(chalk.red(`Error reading data: ${err instanceof Error ? err.message : String(err)}`));

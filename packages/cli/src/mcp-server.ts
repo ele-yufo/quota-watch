@@ -110,11 +110,13 @@ export function createMcpServer(db: QuotaDB, hiddenWindows?: HiddenWindows): Mcp
       inputSchema: {},
     },
     async () => {
-      const snapshots = withoutHiddenWindows(db.getLatestSnapshots(), hiddenWindows);
+      const allSnapshots = db.getLatestSnapshots();
+      const snapshots = withoutHiddenWindows(allSnapshots, hiddenWindows);
+      const hidden = db.hiddenFallbackProviderIds(allSnapshots);
       // Same provider order as the daemon API and web dashboard, including
       // channels that have no reading yet.
       const providers = sortProvidersForDisplay(
-        db.listProviders().filter((p) => p.enabled),
+        db.listProviders().filter((p) => p.enabled && !hidden.has(p.id)),
         snapshots,
       );
       const out = providers.map((p) => ({
@@ -153,8 +155,10 @@ export function createMcpServer(db: QuotaDB, hiddenWindows?: HiddenWindows): Mcp
     },
     async ({ min_remaining_pct, prefer }) => {
       const floor = min_remaining_pct ?? 10;
-      const providers = db.listProviders().filter((p) => p.enabled);
-      const snapshots = withoutHiddenWindows(db.getLatestSnapshots(), hiddenWindows);
+      const allSnapshots = db.getLatestSnapshots();
+      const snapshots = withoutHiddenWindows(allSnapshots, hiddenWindows);
+      const hidden = db.hiddenFallbackProviderIds(allSnapshots);
+      const providers = db.listProviders().filter((p) => p.enabled && !hidden.has(p.id));
 
       const ranked = providers.map((p) => {
         // Media-generation credits (LibTV) and compute units (Colab) are not

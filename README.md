@@ -149,6 +149,14 @@ OpenCode Go window semantics (server-defined): 5h is a true rolling window;
 **weekly resets Monday 00:00 UTC**; **monthly resets on your billing-cycle
 timestamp**, not the calendar month.
 
+When both OpenCode Go and Command Code are enabled, the dashboard, CLI and MCP
+mirror the `deepseek` / `opencode-go` wrapper's overflow rule: OpenCode Go is
+shown while all three of its windows have quota; when any OpenCode Go window is
+exhausted (or its status cannot be read) Command Code GOAT takes its place, and
+the display switches back when OpenCode Go resets. Both channels keep polling
+in the background; turning either one off manually disables the pair rule and
+stops polling that channel. If both are exhausted, both stay visible.
+
 ## Architecture
 
 ```

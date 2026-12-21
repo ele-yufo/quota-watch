@@ -153,6 +153,25 @@ describe('commandcodeProvider', () => {
     expect(result.windows.map((w) => w.name)).toEqual(['session (5h)', 'weekly (7d)']);
   });
 
+  it('keeps an explicit zero monthly balance when subscriptions fails', async () => {
+    vi.stubGlobal(
+      'fetch',
+      mockFetchSequence([
+        {
+          ...mockCreditsResponse,
+          credits: { ...mockCreditsResponse.credits, monthlyCredits: 0 },
+        },
+        { __status: 500 },
+      ]),
+    );
+
+    const result = await commandcodeProvider.fetchQuota(makeConfig());
+    expect(result.status).toBe('ok');
+    expect(result.plan).toBe('Command Code');
+    const monthly = result.windows.find((w) => w.name === 'monthly (1mo)');
+    expect(monthly).toMatchObject({ used: 0, total: 0, remainingPct: 0 });
+  });
+
   it('skips monthly when remaining monthlyCredits is negative', async () => {
     vi.stubGlobal(
       'fetch',

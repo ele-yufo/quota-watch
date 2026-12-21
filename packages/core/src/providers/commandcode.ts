@@ -116,9 +116,26 @@ function monthlyWindow(
   const cap = PLAN_MONTHLY_CREDITS[planName];
   // monthlyCredits == null must skip the window: Number(null) === 0 would
   // fabricate a fully-spent monthly pool out of a missing field.
-  if (cap == null || monthlyCredits == null) return null;
+  if (monthlyCredits == null) return null;
   const remaining = Number(monthlyCredits);
-  if (!Number.isFinite(remaining) || remaining < 0 || remaining > cap) return null;
+  if (!Number.isFinite(remaining) || remaining < 0) return null;
+  if (cap == null) {
+    // Unknown plan/cap: still keep an explicit zero balance as exhausted so
+    // the fallback decision matches wrapper's raw monthlyCredits check.
+    if (remaining > 0) return null;
+    return {
+      name: 'monthly (1mo)',
+      kind: 'month',
+      used: 0,
+      total: 0,
+      unit: 'credits',
+      remaining: 0,
+      remainingPct: 0,
+      resetAt: resetAt ?? null,
+      unlimited: false,
+    };
+  }
+  if (remaining > cap) return null;
   const used = Math.max(0, cap - remaining);
   return {
     name: 'monthly (1mo)',
@@ -193,17 +210,16 @@ export const commandcodeProvider: ProviderAdapter = {
     }
 
     const plan = sub.ok ? planFromSubscription(sub.data) : 'Command Code';
-    // The monthly pool is the total allowance the 5h/weekly caps pace; its
-    // absence (unknown plan / stale table / subscriptions down) degrades to
-    // the two rolling windows — never fails the poll.
-    if (sub.ok) {
-      const monthly = monthlyWindow(
-        plan,
-        credits.data.credits?.monthlyCredits,
-        sub.data.data?.currentPeriodEnd,
-      );
-      if (monthly) windows.push(monthly);
-    }
+    // The monthly pool is the total allowance the 5h/weekly caps pace; an
+    // unknown positive cap (/subscriptions down) degrades to the two rolling
+    // windows — never fails the poll. A zero monthly balance stays visible as
+    // an exhausted 0/0 window even when subscriptions is down.
+    const monthly = monthlyWindow(
+      plan,
+      credits.data.credits?.monthlyCredits,
+      sub.ok ? sub.data.data?.currentPeriodEnd : undefined,
+    );
+    if (monthly) windows.push(monthly);
     return quotaOk('commandcode', config.id, plan, windows);
   },
 };

@@ -27,8 +27,12 @@ export function statusCommand(program: Command): void {
         // config.json stay out (an off switch means neither polled nor shown).
         const providers = db.listProviders();
         const enabledIds = new Set(providers.filter((p) => p.enabled).map((p) => p.id));
-        let rows = withoutHiddenWindows(db.getLatestSnapshots(), loadAppConfig().hiddenWindows)
-          .filter((r) => enabledIds.has(r.providerId));
+        const allSnapshots = db.getLatestSnapshots();
+        const snapshots = withoutHiddenWindows(allSnapshots, loadAppConfig().hiddenWindows);
+        const hiddenIds = db.hiddenFallbackProviderIds(allSnapshots);
+        let rows = snapshots.filter(
+          (r) => enabledIds.has(r.providerId) && !hiddenIds.has(r.providerId),
+        );
         if (opts.provider) {
           // Users type slugs or the 8-char prefix shown by `config list` —
           // exact-UUID-only matching made this flag silently return nothing.
@@ -51,16 +55,37 @@ export function statusCommand(program: Command): void {
           const pausedOnly =
             providers.some((p) => !p.enabled && matches(p)) &&
             !providers.some((p) => p.enabled && matches(p));
+          const hiddenOnly =
+            !pausedOnly &&
+            providers.some((p) => p.enabled && hiddenIds.has(p.id) && matches(p)) &&
+            !providers.some((p) => p.enabled && !hiddenIds.has(p.id) && matches(p));
+          const pollError = providers
+            .filter((p) => p.enabled && !hiddenIds.has(p.id) && matches(p))
+            .map((p) => db.getPollState(p.id))
+            .find((ps) => ps && ps.lastStatus !== 'ok' && ps.lastStatus !== 'rate_limited' && ps.lastError)
+            ?.lastError;
           const message = pausedOnly
             ? opts.provider
               ? 'Provider is paused — enable it in /setup'
               : 'No active providers — enable channels in /setup'
-            : 'No data. Run: quota-watch daemon start';
+            : hiddenOnly
+              ? opts.provider
+                ? 'Provider is on standby — shown when the fallback switches'
+                : 'No active providers — all channels are on fallback standby'
+              : pollError
+                ? `Collection failed: ${pollError}`
+                : 'No data. Run: quota-watch daemon start';
           if (opts.json) {
             console.log(JSON.stringify({ snapshots: [], message }, null, 2));
           } else if (pausedOnly) {
             console.log(chalk.yellow(opts.provider ? 'Provider is paused.' : 'No active providers.'));
             console.log(chalk.dim('Enable channels in'), chalk.bold('/setup'));
+          } else if (hiddenOnly) {
+            console.log(chalk.yellow(opts.provider ? 'Provider is on standby.' : 'No active providers.'));
+            console.log(chalk.dim('It is shown automatically when the fallback switches.'));
+          } else if (pollError) {
+            console.log(chalk.red('Collection failed:'));
+            console.log(chalk.dim(pollError));
           } else {
             console.log(chalk.yellow('No data yet.'));
             console.log(chalk.dim('Run:'), chalk.bold('quota-watch daemon start'));

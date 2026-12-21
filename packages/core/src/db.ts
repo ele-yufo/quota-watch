@@ -6,6 +6,7 @@ import type { ProviderConfig, UsageSnapshot } from "./types.js";
 import { classifyWindowKind, type WindowKind } from "./windows.js";
 import type { HiddenWindows } from "./config.js";
 import { PROVIDER_AUTH_META } from "./auth/provider-meta.js";
+import { hiddenFallbackProviderIds } from "./fallback.js";
 
 export type { ProviderConfig, UsageSnapshot } from "./types.js";
 
@@ -497,17 +498,19 @@ export class QuotaDB {
     // Clamp: over-limit PAYG accounts (usage > credits) would otherwise persist
     // a negative remaining_pct that renders as "-$2.00".
     const remainingPct =
-      snap.total > 0
-        ? Math.min(100, Math.max(0, ((snap.total - snap.used) / snap.total) * 100))
-        : 0;
+      typeof snap.remainingPct === "number" && Number.isFinite(snap.remainingPct)
+        ? Math.min(100, Math.max(0, snap.remainingPct))
+        : snap.total > 0
+          ? Math.min(100, Math.max(0, ((snap.total - snap.used) / snap.total) * 100))
+          : 0;
 
     const latest = this.db
       .prepare(
-        `SELECT used, total, unit, window_kind, reset_at FROM quota_snapshots
+        `SELECT used, total, unit, window_kind, remaining_pct, reset_at FROM quota_snapshots
          WHERE provider_id = ? AND window_name = ?
          ORDER BY id DESC LIMIT 1`
       )
-      .get(providerId, snap.windowName) as { used: number; total: number; unit: string; window_kind: string | null; reset_at: string | null } | undefined;
+      .get(providerId, snap.windowName) as { used: number; total: number; unit: string; window_kind: string | null; remaining_pct: number; reset_at: string | null } | undefined;
 
     // reset_at compares at MINUTE granularity: some adapters can only parse
     // human text ("1 hour 56 minutes") floored to minutes, so their computed
@@ -516,7 +519,7 @@ export class QuotaDB {
     const resetMinute = (iso: string | null | undefined) => (iso ? iso.slice(0, 16) : null);
     const snapKind = snap.windowKind ?? classifyWindowKind(snap.windowName);
     if (latest && latest.used === snap.used && latest.total === snap.total
-        && latest.unit === snap.unit
+        && latest.unit === snap.unit && latest.remaining_pct === remainingPct
         && (latest.window_kind ?? null) === snapKind
         && resetMinute(latest.reset_at) === resetMinute(snap.resetAt ?? null)) {
       return false;
@@ -608,6 +611,32 @@ export class QuotaDB {
                 FROM provider_poll_state WHERE provider_id = ?`)
       .get(providerId) as PollState | undefined;
     return row ?? null;
+  }
+
+  /**
+   * Provider ids hidden by the OpenCode Go → Command Code GOAT fallback rule
+   * (enabled pair only; other providers never hidden here).
+   */
+  hiddenFallbackProviderIds(snapshots: LatestSnapshot[] = this.getLatestSnapshots()): Set<string> {
+    const windowsByProvider = new Map<string, Array<{ windowKind: string; used: number; total: number; unit: string; remainingPct: number }>>();
+    for (const w of snapshots) {
+      const list = windowsByProvider.get(w.providerId) ?? [];
+      list.push({ windowKind: w.windowKind, used: w.used, total: w.total, unit: w.unit, remainingPct: w.remainingPct });
+      windowsByProvider.set(w.providerId, list);
+    }
+    return hiddenFallbackProviderIds(
+      this.listProviders().map((p) => {
+        const poll = this.getPollState(p.id);
+        return {
+          id: p.id,
+          providerType: p.provider,
+          enabled: p.enabled,
+          lastStatus: poll?.lastStatus ?? null,
+          lastPollAt: poll?.lastPollAt ?? null,
+          windows: windowsByProvider.get(p.id) ?? [],
+        };
+      }),
+    );
   }
 
   /**

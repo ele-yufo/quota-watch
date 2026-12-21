@@ -288,6 +288,24 @@ describe('opencodeGoProvider (API-key mode)', () => {
     expect(fetchSpy).toHaveBeenCalledTimes(2);
   });
 
+  it('keeps an explicit zero-cap meter as exhausted instead of falling back to usage', async () => {
+    const zero = {
+      ...STATUS_JSON,
+      access: {
+        meters: {
+          ...STATUS_JSON.access.meters,
+          fiveHour: { ...STATUS_JSON.access.meters.fiveHour, limitMicroCents: '0', usedMicroCents: '0' },
+        },
+      },
+    };
+    fetchSpy.mockResolvedValueOnce(jsonRes(zero));
+    const result = await opencodeGoProvider.fetchQuota(makeConfig({ apiKey: 'sk-opencode-test' }));
+    expect(result.status).toBe('ok');
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const fiveHour = result.windows.find((w) => w.name === 'session (5h)')!;
+    expect(fiveHour).toMatchObject({ total: 0, used: 0, remainingPct: 0, unit: 'usd' });
+  });
+
   it('falls back when only SOME meters parse (partial shape drift)', async () => {
     const partial = { ...STATUS_JSON, access: { meters: { fiveHour: STATUS_JSON.access.meters.fiveHour } } };
     fetchSpy

@@ -128,6 +128,11 @@ claude mcp add quota-watch --transport http https://<公网IP>:3737/mcp \
 OpenCode Go 窗口语义(服务端定义):5h 是真滚动窗口;**weekly 周一 00:00 UTC 重置**;
 **monthly 按你的账单周期时间戳重置**,不是自然月。
 
+同时启用 OpenCode Go 与 Command Code 时,看板、CLI 与 MCP 会同步
+`deepseek` / `opencode-go` wrapper 的溢出规则:OpenCode Go 三个窗口都有余量时只显示它;
+任一窗口用尽(或其状态读不到)时自动改显示 Command Code GOAT,OpenCode Go 重置后再切回。
+两者后台都保持采集;手动关掉任一渠道即退出这套联动并停止采集该渠道。两边都用尽时同时显示。
+
 ## 架构
 
 ```

@@ -53,6 +53,8 @@ export interface UsageSnapshot {
   used: number;
   total: number;
   unit: string;
+  /** Provider-computed remaining share; used when present so rounded display amounts do not distort exhaustion checks. */
+  remainingPct?: number;
   /** ISO 8601 reset time, null if unknown — persisted to quota_snapshots.reset_at */
   resetAt: string | null;
 }

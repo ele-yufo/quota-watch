@@ -392,6 +392,7 @@ export class QuotaScheduler {
             used: window.used,
             total: window.total,
             unit: window.unit,
+            remainingPct: window.remainingPct,
             resetAt: window.resetAt,
           },
           providerId,

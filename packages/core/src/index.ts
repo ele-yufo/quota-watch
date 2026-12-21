@@ -10,6 +10,10 @@ export { QuotaScheduler } from './scheduler.js';
 export type { SchedulerConfig } from './scheduler.js';
 export { predictConsumption } from './predictor.js';
 export {
+  hiddenFallbackProviderIds,
+  type FallbackProviderState,
+} from './fallback.js';
+export {
   loadAppConfig,
   saveAppConfig,
   ensureApiToken,
