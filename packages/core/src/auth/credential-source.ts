@@ -392,6 +392,34 @@ export function sunoAntigravityTokensPath(): string {
   return join(homedir(), ".gemini", "antigravity-cli", "mcp_oauth_tokens.json");
 }
 
+/** quota-watch's own durable Suno OAuth token store — independent of the
+ *  external CLI/Keychain entries that can be overwritten or cleared. */
+export function sunoOwnTokensPath(): string {
+  return join(homedir(), ".quota-watch", "suno-oauth.json");
+}
+
+/** Parse quota-watch's own Suno token JSON (written by refreshAndPersist). */
+export function parseSunoOwnTokens(raw: string): ResolvedTokens | null {
+  const d = JSON.parse(raw) as Record<string, unknown>;
+  const accessToken = d.accessToken ?? d.access_token;
+  if (typeof accessToken !== "string" || !accessToken) return null;
+  const refreshToken = d.refreshToken ?? d.refresh_token;
+  const rawExpiry = d.expiresAt ?? d.expires_at ?? d.expiry;
+  const expiresAt = sunoExpiryMs(rawExpiry) ?? decodeJwtExp(accessToken);
+  const extra: Record<string, string> = {};
+  const clientId = d.clientId ?? d.client_id;
+  if (typeof clientId === "string" && clientId) extra.clientId = clientId;
+  const serverUrl = d.serverUrl ?? d.server_url;
+  if (typeof serverUrl === "string" && serverUrl) extra.serverUrl = serverUrl;
+  return {
+    accessToken,
+    refreshToken: typeof refreshToken === "string" && refreshToken ? refreshToken : undefined,
+    expiresAt,
+    source: "suno-mcp",
+    ...(Object.keys(extra).length > 0 ? { extra } : {}),
+  };
+}
+
 /**
  * Parse a Claude Code credentials JSON blob (`~/.claude/.credentials.json` or
  * macOS Keychain `Claude Code-credentials`) for its Suno MCP OAuth entry
@@ -532,6 +560,7 @@ export function pickFreshestTokens(
  *  Compares expiresAt across all available stores so a stale ~/.claude/.credentials.json
  *  from an older install never shadows a fresher macOS Keychain entry. */
 export function readSunoMcpCredentials(): ResolvedTokens | null {
+  const fromOwn = readWithCache(sunoOwnTokensPath(), parseSunoOwnTokens);
   const fromKeychain = readSunoKeychainCredentials();
   let fromClaudeFile: ResolvedTokens | null = null;
   const claudeFile = join(homedir(), ".claude", ".credentials.json");
@@ -544,7 +573,7 @@ export function readSunoMcpCredentials(): ResolvedTokens | null {
   }
   const agyFile = sunoAntigravityTokensPath();
   const fromAgyFile = readWithCache(agyFile, parseSunoMcpOAuthJson);
-  return pickFreshestTokens([fromKeychain, fromClaudeFile, fromAgyFile]);
+  return pickFreshestTokens([fromOwn, fromKeychain, fromClaudeFile, fromAgyFile]);
 }
 
 /** Resolve latest tokens for a provider slug from its CLI file. null if unavailable. */

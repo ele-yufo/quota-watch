@@ -22,6 +22,7 @@ const { refreshAndPersist } = await import('../src/auth/refresh.js');
 
 const AGY_PATH = () => join(testHome.value, '.gemini', 'antigravity-cli', 'mcp_oauth_tokens.json');
 const CLAUDE_PATH = () => join(testHome.value, '.claude', '.credentials.json');
+const OWN_PATH = () => join(testHome.value, '.quota-watch', 'suno-oauth.json');
 
 function writeAgy(refreshToken = 'agy-rt-0') {
   mkdirSync(join(testHome.value, '.gemini', 'antigravity-cli'), { recursive: true });
@@ -111,6 +112,38 @@ describe('refreshAndPersist("suno") — Antigravity token store', () => {
     // the stale Claude Code file is left alone
     const claude = JSON.parse(readFileSync(CLAUDE_PATH(), 'utf-8'));
     expect(claude.mcpOAuth['suno|9790ccd281e355c4'].refreshToken).toBe('dead-rt');
+    const own = JSON.parse(readFileSync(OWN_PATH(), 'utf-8'));
+    expect(own).toMatchObject({ accessToken: 'agy-at-1', refreshToken: 'agy-rt-1' });
+  });
+
+  it('refreshes the durable quota-watch mirror first and keeps it when external stores vanish', async () => {
+    mkdirSync(join(testHome.value, '.quota-watch'), { recursive: true });
+    writeFileSync(
+      OWN_PATH(),
+      JSON.stringify({
+        accessToken: 'own-at-0',
+        refreshToken: 'own-rt-0',
+        expiresAt: Date.now() + 900_000,
+        clientId: 'https://claude.ai/oauth/claude-code-client-metadata',
+        serverUrl: 'https://api.suno.com/mcp',
+      }),
+    );
+    writeStaleClaude();
+    const fetchMock = vi.fn(async () =>
+      tokenReply({ access_token: 'own-at-1', refresh_token: 'own-rt-1', expires_in: 900 }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const refreshed = await refreshAndPersist('suno');
+    expect(refreshed).toMatchObject({ accessToken: 'own-at-1', refreshToken: 'own-rt-1' });
+    const form = new URLSearchParams(String((fetchMock.mock.calls[0]![1] as RequestInit).body));
+    expect(form.get('refresh_token')).toBe('own-rt-0');
+    const saved = JSON.parse(readFileSync(OWN_PATH(), 'utf-8'));
+    expect(saved).toMatchObject({ accessToken: 'own-at-1', refreshToken: 'own-rt-1' });
+    // stale external file untouched
+    expect(
+      JSON.parse(readFileSync(CLAUDE_PATH(), 'utf-8')).mcpOAuth['suno|9790ccd281e355c4'].refreshToken,
+    ).toBe('dead-rt');
   });
 
   it('leaves Antigravity file alone when it rotated the token mid-flight', async () => {

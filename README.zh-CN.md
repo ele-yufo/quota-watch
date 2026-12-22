@@ -111,7 +111,7 @@ claude mcp add quota-watch --transport http https://<公网IP>:3737/mcp \
 | Antigravity | 5h + weekly Gemini 池(接口返回时也含 Claude+GPT 池) | 直接调用官方 `agy` CLI（`agy usage --json`，v1.5.22+），最小轮询间隔 5 分钟——无需打开桌面端，`agy` 自己持有登录态（`agy login`）与系统钥匙串/令牌文件 |
 | Grok | 月度 credits | 复用 `grok login` / cliproxyapi 共享的 xAI OAuth 存储(`~/.cli-proxy-api/xai-*.json`),自动刷新 |
 | Command Code | 5h session、7d weekly、1mo monthly(credits) | GOAT/Pro/Max 计划 API key（`user_…`）;每轮轮询实时读取 `~/.shell_env` 的 `$COMMANDCODE_API_KEY`（DB 值仅回退） |
-| Suno | 月度生成积分（`credits (1mo)`）+ 剩余月度下载次数（`downloads`） | 复用 Claude Code 或 Antigravity 登录的官方 Suno MCP OAuth 令牌直调 `https://api.suno.com/mcp`（`account-usage`，取最新的一份登录），支持 RFC 8707 自动续期并写回原凭据文件 |
+| Suno | 月度生成积分（`credits (1mo)`）+ 剩余月度下载次数（`downloads`） | 复用 Claude Code 或 Antigravity 登录的官方 Suno MCP OAuth 令牌直调 `https://api.suno.com/mcp`（`account-usage`，取最新的一份登录），支持 RFC 8707 自动续期并写回原凭据文件；续期后的令牌同时镜像到 `~/.quota-watch/suno-oauth.json`（0600），外部凭据被清也不会丢登录 |
 | ElevenLabs | 月度语音积分（`credits (1mo)`，含精确重置时间）+ 剩余积分余额（`balance (credits)`） | API key（`xi-api-key`，需 `user_read` 权限，直调 `GET /v1/user/subscription`）；每轮轮询实时读取 `~/.shell_env` 的 `$ELEVENLABS_API_KEY`（DB 值仅回退） |
 | Google Flow | 总 credits 余额(+ 多账号时按账号拆分子窗口) | 调用本机 `flow` CLI（`flow credits --detail`），由 CLI 自己读取 `FLOWPROXY_URL`、`~/.shell_env` 中的 `FLOWPROXY_API_KEY` 与 Tailscale 直连配置 |
 | Google Colab | Compute Units (CU) 余额(+ 运行中实例数与每小时消耗速率) | 复用官方 `colab` CLI（`google-colab-cli`），直接跑 `colab --auth oauth2 usage`，由官方 CLI 自己负责钥匙串读写、续期与查询 |

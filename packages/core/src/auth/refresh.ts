@@ -15,8 +15,8 @@
  * Endpoints reverse-engineered from Claude Code 2.1.196 and Codex 0.137.0.
  */
 import { homedir, platform, userInfo } from "node:os";
-import { readFileSync, renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
 import {
   claudeKeychainServiceNames,
@@ -24,6 +24,7 @@ import {
   invalidateClaudeKeychainCache,
   invalidateSunoKeychainCache,
   sunoAntigravityTokensPath,
+  sunoOwnTokensPath,
 } from "./credential-source.js";
 
 /** Refresh HTTP timeout — a hung token endpoint must not wedge the poll loop. */
@@ -166,6 +167,7 @@ async function refreshSunoAntigravity(
     source.clientId,
   );
   if (!refreshed) return null;
+  writeSunoOwnTokens(refreshed, { clientId: source.clientId });
 
   try {
     const nowRaw = JSON.parse(readFileSync(source.path, "utf-8")) as Record<string, unknown>;
@@ -193,6 +195,102 @@ async function refreshSunoAntigravity(
   } catch {
     // best effort — the refreshed token still works for this poll
   }
+  return refreshed;
+}
+
+// ── Suno: quota-watch's own durable token store ───────────────────────
+// External stores (Claude Code file/Keychain, Antigravity) can be cleared or
+// overwritten by their owners; keeping a private mirror guarantees quota-watch
+// keeps the latest rotated refresh token across those events.
+interface SunoOwnSource {
+  path: string;
+  refreshToken: string;
+  expiresAt: number;
+  clientId: string;
+}
+
+function parseSunoTime(value: unknown): number {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return value > 1e12 ? value : value > 1e9 ? value * 1000 : -Infinity;
+  }
+  if (typeof value === "string") {
+    const ms = Date.parse(value);
+    if (Number.isFinite(ms)) return ms;
+  }
+  return -Infinity;
+}
+
+function readSunoOwnSource(): SunoOwnSource | null {
+  const path = sunoOwnTokensPath();
+  try {
+    const raw = JSON.parse(readFileSync(path, "utf-8")) as Record<string, unknown>;
+    const refreshToken = raw.refreshToken ?? raw.refresh_token;
+    if (typeof refreshToken !== "string" || !refreshToken) return null;
+    const clientId = raw.clientId ?? raw.client_id;
+    return {
+      path,
+      refreshToken,
+      expiresAt: parseSunoTime(raw.expiresAt ?? raw.expires_at ?? raw.expiry),
+      clientId:
+        typeof clientId === "string" && clientId
+          ? clientId
+          : "https://claude.ai/oauth/claude-code-client-metadata",
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Persist refreshed tokens into quota-watch's private Suno store (0600). */
+function writeSunoOwnTokens(
+  tokens: RefreshedTokens,
+  meta: { clientId?: string } = {},
+): void {
+  const path = sunoOwnTokensPath();
+  try {
+    mkdirSync(dirname(path), { recursive: true });
+    let existing: Record<string, unknown> = {};
+    try {
+      existing = JSON.parse(readFileSync(path, "utf-8")) as Record<string, unknown>;
+      const existingExp = parseSunoTime(existing.expiresAt ?? existing.expires_at ?? existing.expiry);
+      if (existingExp > tokens.expiresAt) return; // never downgrade a newer mirror
+    } catch {
+      // first write
+    }
+    const out: Record<string, unknown> = {
+      ...existing,
+      accessToken: tokens.accessToken,
+      refreshToken: tokens.refreshToken,
+      expiresAt: tokens.expiresAt,
+      clientId: meta.clientId ?? existing.clientId ?? existing.client_id ?? "https://claude.ai/oauth/claude-code-client-metadata",
+      serverUrl: existing.serverUrl ?? existing.server_url ?? SUNO_MCP_RESOURCE,
+      updatedAt: new Date().toISOString(),
+    };
+    const tmp = `${path}.qw-tmp-${process.pid}`;
+    writeFileSync(tmp, JSON.stringify(out, null, 2), { mode: 0o600 });
+    renameSync(tmp, path);
+  } catch {
+    // best effort — in-memory token still works for this poll
+  }
+}
+
+async function refreshSunoOwn(
+  source: SunoOwnSource,
+  spec: RefreshSpec,
+): Promise<RefreshedTokens | null> {
+  const refreshed = await refreshWithSpec(
+    {
+      ...spec,
+      tokenUrl: spec.tokenUrl,
+      clientId: source.clientId,
+      extraBody: { resource: SUNO_MCP_RESOURCE },
+      bodyKind: "form",
+    },
+    source.refreshToken,
+    source.clientId,
+  );
+  if (!refreshed) return null;
+  writeSunoOwnTokens(refreshed, { clientId: source.clientId });
   return refreshed;
 }
 
@@ -532,16 +630,24 @@ export async function refreshAndPersist(providerSlug: string): Promise<Refreshed
       }
     }
   }
-  // Suno has a second OAuth store: Antigravity's MCP token file. Use whichever
-  // login is fresher so a stale Claude Code entry with a dead refresh token
-  // cannot shadow Antigravity's live one.
+  // Suno has two extra OAuth stores: quota-watch's own durable mirror and
+  // Antigravity's MCP token file. Use whichever login is freshest so a stale
+  // Claude Code entry cannot shadow a live one.
   if (spec.slug === "suno") {
     const claudeExp =
       raw && rt && spec.readExpiresAt ? (spec.readExpiresAt(raw) ?? -Infinity) : -Infinity;
+    const own = readSunoOwnSource();
     const agy = readSunoAntigravitySource();
-    if (agy && agy.expiresAt >= claudeExp) {
-      const refreshed = await refreshSunoAntigravity(agy, spec);
-      if (refreshed) return refreshed;
+    const candidates = [
+      ...(own ? [{ expiresAt: own.expiresAt, refresh: () => refreshSunoOwn(own, spec) }] : []),
+      ...(agy ? [{ expiresAt: agy.expiresAt, refresh: () => refreshSunoAntigravity(agy, spec) }] : []),
+    ].sort((a, b) => b.expiresAt - a.expiresAt);
+    if (candidates.length > 0 && candidates[0]!.expiresAt >= claudeExp) {
+      for (const candidate of candidates) {
+        if (candidate.expiresAt < claudeExp) break;
+        const refreshed = await candidate.refresh();
+        if (refreshed) return refreshed;
+      }
     }
   }
   if (!raw || !rt) return null;
@@ -572,6 +678,7 @@ export async function refreshAndPersist(providerSlug: string): Promise<Refreshed
             // just replaced, take a 401 for it, and start a refresh all over.
             invalidateClaudeKeychainCache();
             invalidateSunoKeychainCache();
+            if (spec.slug === "suno") writeSunoOwnTokens(refreshed);
             return refreshed;
           }
         }
@@ -579,6 +686,7 @@ export async function refreshAndPersist(providerSlug: string): Promise<Refreshed
         /* fall through — in-memory tokens still valid */
       }
     }
+    if (spec.slug === "suno") writeSunoOwnTokens(refreshed);
     return refreshed;
   }
 
@@ -608,6 +716,7 @@ export async function refreshAndPersist(providerSlug: string): Promise<Refreshed
       // best effort — refresh succeeded in-memory; file write failure (concurrent
       // CLI write truncating the file, EACCES) must not crash the poll loop.
     }
+    if (spec.slug === "suno") writeSunoOwnTokens(refreshed);
   }
   return refreshed;
 }

@@ -5,7 +5,7 @@ import {
   buildSunoWindows,
   extractMcpRpcEnvelope,
 } from '../../src/providers/suno.js';
-import { parseSunoMcpOAuthJson, pickFreshestTokens } from '../../src/auth/credential-source.js';
+import { parseSunoMcpOAuthJson, parseSunoOwnTokens, pickFreshestTokens } from '../../src/auth/credential-source.js';
 import { isNetworkFailure } from '../../src/providers/base.js';
 import type { ProviderConfig } from '../../src/types.js';
 
@@ -117,6 +117,26 @@ describe('parseSunoMcpOAuthJson', () => {
       source: 'suno-mcp',
       extra: {
         clientId: 'https://antigravity.google/oauth/client-metadata.json',
+        serverUrl: 'https://api.suno.com/mcp',
+      },
+    });
+  });
+
+  it('parses quota-watch own durable Suno token store', () => {
+    const raw = JSON.stringify({
+      accessToken: 'own-at',
+      refreshToken: 'own-rt',
+      expiresAt: 1800000000000,
+      clientId: 'https://claude.ai/oauth/claude-code-client-metadata',
+      serverUrl: 'https://api.suno.com/mcp',
+    });
+    expect(parseSunoOwnTokens(raw)).toEqual({
+      accessToken: 'own-at',
+      refreshToken: 'own-rt',
+      expiresAt: 1800000000000,
+      source: 'suno-mcp',
+      extra: {
+        clientId: 'https://claude.ai/oauth/claude-code-client-metadata',
         serverUrl: 'https://api.suno.com/mcp',
       },
     });
