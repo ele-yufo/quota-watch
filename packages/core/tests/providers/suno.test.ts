@@ -255,6 +255,20 @@ describe('sunoProvider.fetchQuota', () => {
     ]);
   });
 
+  it('proactively flags an expiry-recorded token before the MCP call', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const res = await sunoProvider.fetchQuota(
+      makeConfig({
+        credentials: {
+          token: 'stale-token',
+          tokenExpiresAt: String(Date.now() - 1000),
+        },
+      }),
+    );
+    expect(res.status).toBe('auth_expired');
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
   it('returns auth_expired on HTTP 401 so TokenManager refreshes', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
       new Response('Unauthorized', { status: 401, statusText: 'Unauthorized' }),

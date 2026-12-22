@@ -265,6 +265,15 @@ export const sunoProvider: ProviderAdapter = {
       );
     }
 
+    // Refresh proactively by the recorded expiry instead of waiting for the
+    // MCP endpoint to answer 401. Suno has been observed serving requests
+    // with an expired access token for a day+, by which time the refresh
+    // token itself has expired and renewal fails with invalid_grant.
+    const expiresAtMs = Number(config.credentials.tokenExpiresAt);
+    if (Number.isFinite(expiresAtMs) && expiresAtMs > 0 && expiresAtMs <= Date.now() + 60_000) {
+      return quotaError('suno', config, 'auth_expired', 'Suno MCP access token expired');
+    }
+
     const url = config.credentials.serverUrl?.trim() || DEFAULT_MCP_URL;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
