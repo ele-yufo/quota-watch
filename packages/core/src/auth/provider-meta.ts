@@ -114,7 +114,8 @@ export const PROVIDER_AUTH_META: ProviderAuthMeta[] = [
     displayName: "Kimi",
     authKind: "api-key",
     envVar: "KIMI_API_KEY",
-    displayPriority: -8,
+    // LLM group ends … OpenCode Go (-15) → Kimi (-9) → Grok (-8, last).
+    displayPriority: -9,
     fields: [
       { key: "apiKey", label: "API Key", hint: "Kimi Code 计划的 API key（本机 ~/.shell_env 有 KIMI_API_KEY 可一键导入）" },
     ],
@@ -134,7 +135,7 @@ export const PROVIDER_AUTH_META: ProviderAuthMeta[] = [
     // xAI OAuth; reuses the token store the grok CLI / cliproxyapi share.
     slug: "grok",
     displayName: "Grok",
-    displayPriority: -10,
+    displayPriority: -8,
     authKind: "oauth-file",
     cliSource: "grok-cli",
     cliLoginHint: "登录一次官方 Grok CLI：`grok login`（或 cliproxyapi 的 xai 登录）",

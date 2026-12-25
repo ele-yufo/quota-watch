@@ -59,9 +59,9 @@ function liveWindowNames(value: unknown): Set<string> | null {
 // ── Display ordering (shared: CLI status, dashboard TUI, daemon+web /quota) ──
 // Progress-bar usage windows come first, PAYG balance rows sink to the bottom.
 // Within a tier: PROVIDER_AUTH_META displayPriority (lower first), then name —
-// the explicit -50..-10 chain pins the user's preferred order
-// (Claude → Codex → Antigravity → GLM → Kimi → Grok); unprioritized providers
-// follow alphabetically.
+// the negative chain pins the user's preferred order (LLM: Claude → Codex →
+// Antigravity → GLM → Command Code → OpenCode Go → Kimi → Grok last; media/GPU
+// pinned at -7..-1); unprioritized providers follow alphabetically.
 // A NEGATIVE displayPriority overrides the balance sink: a pinned balance row
 // (Dreamina's VIP credits, -1) stays above the pay-as-you-go block instead of
 // dropping below every progress-bar provider.
