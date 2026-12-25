@@ -107,7 +107,7 @@ claude mcp add quota-watch --transport http https://<公网IP>:3737/mcp \
 | Codex | 5h session、7d weekly | 复用 `~/.codex/auth.json` —— 即你的 **ChatGPT** 登录;显示的是 ChatGPT 套餐(Plus/Pro)里的 Codex 额度,自动刷新 |
 | GLM-CN | 5h session、7d weekly | Coding Plan API key |
 | OpenCode Go | 5h session、7d weekly、1mo monthly | Console API key（`OPENCODE_API_KEY`；美元级精确窗口）——遗留 `auth` cookie + workspace id 仍可用 |
-| Kimi | 5h session、7d weekly | Kimi Code API key |
+| Kimi | 5h session、1mo monthly（Kimi 已取消 7d weekly，仅接口仍返回 7d 比例时显示） | Kimi Code API key |
 | Antigravity | 5h + weekly Gemini 池(接口返回时也含 Claude+GPT 池) | 直接调用官方 `agy` CLI（`agy usage --json`，v1.5.22+），最小轮询间隔 5 分钟——无需打开桌面端，`agy` 自己持有登录态（`agy login`）与系统钥匙串/令牌文件 |
 | Grok | 月度 credits | 复用 `grok login` / cliproxyapi 共享的 xAI OAuth 存储(`~/.cli-proxy-api/xai-*.json`),自动刷新 |
 | Command Code | 5h session、7d weekly、1mo monthly(credits) | GOAT/Pro/Max 计划 API key（`user_…`）;每轮轮询实时读取 `~/.shell_env` 的 `$COMMANDCODE_API_KEY`（DB 值仅回退） |

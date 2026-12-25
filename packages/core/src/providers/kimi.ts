@@ -1,7 +1,7 @@
 import type { ProviderAdapter } from './types.js';
 import type { ProviderQuota, ProviderConfig, QuotaWindow } from '../types.js';
 import type { WindowKind } from '../windows.js';
-import { fetchJson, httpStatusToQuotaStatus, quotaError, quotaOk } from './base.js';
+import { fetchJson, httpStatusToQuotaStatus, percentWindow, quotaError, quotaOk } from './base.js';
 
 // Kimi Code (Coding Plan) usage API — NOT the moonshot pay-as-you-go balance.
 // Reverse-engineered from MoonshotAI/kimi-cli src/kimi_cli/ui/shell/usage.py.
@@ -14,14 +14,27 @@ interface KimiUsageItem {
   resetTime?: string;
 }
 
+interface KimiRatioWindow {
+  /** Used share, 0–1 (number or numeric string). */
+  used_ratio?: number | string;
+  reset_time?: string;
+}
+
 interface KimiUsageResponse {
-  /** weekly rolling quota */
+  /** Legacy weekly rolling quota; Kimi removed weekly limits for all plans. */
   usage?: KimiUsageItem;
   /** finer-grained windows; the 5h session is the one with window.duration === 300 (minutes) */
   limits?: Array<{
     window?: { duration?: number; timeUnit?: string };
     detail?: KimiUsageItem;
   }>;
+  /** Current quota map: 5h / optional 7d / monthly total and code shares. */
+  usages?: {
+    limit_5h?: KimiRatioWindow;
+    limit_7d?: KimiRatioWindow;
+    limit_month_total?: KimiRatioWindow;
+    limit_month_code?: KimiRatioWindow;
+  };
 }
 
 // Kimi reports raw unit counts (limit/used/remaining), not percentages —
@@ -67,6 +80,25 @@ function windowMinutes(l: { duration?: number; timeUnit?: string }): number | nu
   return factor == null ? null : l.duration * factor; // unknown unit: don't guess
 }
 
+// New plans report used_ratio (0–1) + reset_time instead of request counts.
+// Keep the ratio honest: out-of-range or missing values drop that window.
+function ratioWindow(
+  name: string,
+  kind: WindowKind,
+  d: KimiRatioWindow | undefined,
+): QuotaWindow | null {
+  if (!d) return null;
+  const raw = d.used_ratio;
+  const ratio = typeof raw === 'number'
+    ? raw
+    : typeof raw === 'string' && raw.trim() !== ''
+      ? Number(raw)
+      : Number.NaN;
+  if (!Number.isFinite(ratio) || ratio < 0 || ratio > 1) return null;
+  const usedPct = Math.round(ratio * 10000) / 100;
+  return percentWindow(name, kind, usedPct, d.reset_time ?? null);
+}
+
 export const kimiProvider: ProviderAdapter = {
   id: 'kimi',
   displayName: 'Kimi',
@@ -89,16 +121,26 @@ export const kimiProvider: ProviderAdapter = {
     }
 
     const windows: QuotaWindow[] = [];
-    // 5h session: the limit whose window spans 300 minutes after unit conversion
+    const usages = res.data.usages;
+    // 5h session: prefer the count window (requests), fall back to the ratio map.
     const session = res.data.limits?.find((l) => windowMinutes(l.window ?? {}) === 300);
-    if (session?.detail) {
-      const w = toWindow('session (5h)', 'session', session.detail);
-      if (w) windows.push(w);
-    }
-    // weekly: top-level usage
-    if (res.data.usage) {
-      const w = toWindow('weekly (7d)', 'week', res.data.usage);
-      if (w) windows.push(w);
+    const sessionWindow = (session?.detail
+      ? toWindow('session (5h)', 'session', session.detail)
+      : null) ?? ratioWindow('session (5h)', 'session', usages?.limit_5h);
+    if (sessionWindow) windows.push(sessionWindow);
+
+    if (usages) {
+      // Current quota map. Weekly was removed by Kimi; only surface it when
+      // the API actually returns a 7d ratio (no top-level placeholder fallback).
+      const weekly = ratioWindow('weekly (7d)', 'week', usages.limit_7d);
+      if (weekly) windows.push(weekly);
+      const monthly = ratioWindow('monthly (1mo)', 'month', usages.limit_month_total)
+        ?? ratioWindow('monthly (1mo)', 'month', usages.limit_month_code);
+      if (monthly) windows.push(monthly);
+    } else if (res.data.usage) {
+      // Legacy response shape had only top-level weekly counts + 5h limits.
+      const weekly = toWindow('weekly (7d)', 'week', res.data.usage);
+      if (weekly) windows.push(weekly);
     }
 
     if (windows.length === 0) {

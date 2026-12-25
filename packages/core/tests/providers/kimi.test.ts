@@ -300,4 +300,105 @@ describe('kimiProvider', () => {
     expect(result.status).toBe('error');
     expect(result.error).toContain('no parseable');
   });
+
+  // Current Kimi plans (post weekly removal): top-level usage is a 100/100
+  // placeholder with no used field; real consumption lives in `usages` ratios.
+  it('uses current usages map: 5h count + monthly, without phantom weekly', async () => {
+    fetchSpy.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: () =>
+        Promise.resolve({
+          usage: {
+            limit: '100',
+            remaining: '100',
+            resetTime: '2026-12-28T06:57:06.062709Z',
+          },
+          limits: [
+            {
+              window: { duration: 300, timeUnit: 'TIME_UNIT_MINUTE' },
+              detail: {
+                limit: '100',
+                used: '9',
+                remaining: '91',
+                resetTime: '2026-12-25T06:57:06.062709Z',
+              },
+            },
+          ],
+          usages: {
+            limit_5h: { used_ratio: 0.0916, reset_time: '2026-12-25T06:57:04Z' },
+            limit_month_total: { used_ratio: 0.1659, reset_time: '2027-01-21T06:57:06Z' },
+            limit_month_code: { used_ratio: 0.1659, reset_time: '2027-01-21T06:57:06Z' },
+          },
+        }),
+    });
+
+    const result = await kimiProvider.fetchQuota(makeConfig());
+    expect(result.status).toBe('ok');
+    expect(result.windows.map((w) => w.name)).toEqual(['session (5h)', 'monthly (1mo)']);
+    const [session, monthly] = result.windows;
+    expect(session!.used).toBe(9);
+    expect(session!.total).toBe(100);
+    expect(session!.unit).toBe('requests');
+    expect(monthly!.used).toBe(16.59);
+    expect(monthly!.total).toBe(100);
+    expect(monthly!.unit).toBe('percent');
+    expect(monthly!.remainingPct).toBeCloseTo(83.41, 5);
+    expect(monthly!.resetAt).toBe('2027-01-21T06:57:06Z');
+  });
+
+  it('falls back to usages ratios for 5h/weekly/monthly and accepts numeric strings', async () => {
+    fetchSpy.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: () =>
+        Promise.resolve({
+          usages: {
+            limit_5h: { used_ratio: '0.0916', reset_time: '2026-12-25T06:57:04Z' },
+            limit_7d: { used_ratio: 0.55, reset_time: '2026-12-28T06:57:06Z' },
+            limit_month_code: { used_ratio: '0.2', reset_time: '2027-01-21T06:57:06Z' },
+          },
+        }),
+    });
+
+    const result = await kimiProvider.fetchQuota(makeConfig());
+    expect(result.status).toBe('ok');
+    expect(result.windows.map((w) => w.name)).toEqual([
+      'session (5h)',
+      'weekly (7d)',
+      'monthly (1mo)',
+    ]);
+    expect(result.windows[0]!.used).toBe(9.16);
+    expect(result.windows[0]!.unit).toBe('percent');
+    expect(result.windows[1]!.used).toBe(55);
+    expect(result.windows[2]!.used).toBe(20);
+  });
+
+  it('drops out-of-range ratios and falls back from invalid monthly total to code', async () => {
+    fetchSpy.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: () =>
+        Promise.resolve({
+          limits: [
+            {
+              window: { duration: 300, timeUnit: 'TIME_UNIT_MINUTE' },
+              detail: { limit: '100', used: '5', remaining: '95' },
+            },
+          ],
+          usages: {
+            limit_5h: { used_ratio: 2 },
+            limit_7d: { used_ratio: 'not-a-number' },
+            limit_month_total: { used_ratio: -0.1 },
+            limit_month_code: { used_ratio: 0.12, reset_time: '2027-01-21T06:57:06Z' },
+          },
+        }),
+    });
+
+    const result = await kimiProvider.fetchQuota(makeConfig());
+    expect(result.status).toBe('ok');
+    expect(result.windows.map((w) => w.name)).toEqual(['session (5h)', 'monthly (1mo)']);
+    expect(result.windows[0]!.used).toBe(5); // count window wins over bad ratio
+    expect(result.windows[1]!.used).toBe(12);
+  });
 });

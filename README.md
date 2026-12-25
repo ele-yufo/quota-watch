@@ -127,7 +127,7 @@ security notes.
 | Codex | 5h session, 7d weekly | reuses `~/.codex/auth.json` — your **ChatGPT** login; surfaces your ChatGPT plan's (Plus/Pro) Codex quota, auto-refresh |
 | GLM-CN | 5h session, 7d weekly | Coding Plan API key |
 | OpenCode Go | 5h session, 7d weekly, 1mo monthly | Console API key (`OPENCODE_API_KEY`; USD-precise windows) — legacy `auth` cookie + workspace id still accepted |
-| Kimi | 5h session, 7d weekly | Kimi Code API key |
+| Kimi | 5h session, monthly (1mo); weekly removed by Kimi (only shown if the API still returns a 7d ratio) | Kimi Code API key |
 | Antigravity | 5h + weekly Gemini pool (and Claude+GPT pool if returned) | Delegates to the official `agy` CLI (`agy usage --json`, v1.5.22+) with a conservative 5-minute poll floor — no desktop IDE required; `agy` owns its own login (`agy login`) and OS keyring / token file |
 | Grok | monthly credits | reuses the xAI OAuth store shared by `grok login` / cliproxyapi (`~/.cli-proxy-api/xai-*.json`), auto-refresh |
 | Command Code | 5h session, 7d weekly, 1mo monthly (credits) | GOAT/Pro/Max plan API key (`user_…`); read live from `$COMMANDCODE_API_KEY` in `~/.shell_env` each poll (DB value is fallback) |
