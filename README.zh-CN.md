@@ -178,7 +178,7 @@ daemon API 对回环客户端免认证;非回环(局域网/公网)客户端需�
 
 ## 隐私
 
-- **Claude / Codex / LibTV** 复用官方 CLI 已在磁盘上存好的 token —— 无需粘贴。前两家由 quota-watch 就地刷新;LibTV 的登录态由 `scripts/libtv-keepalive.py`（LaunchAgent `com.yufo.libtv-keepalive`，每 12 小时）保活：同步浏览器登录态并触点网页会话；令牌固定 30 天到期，第 27 天会自动发起手机验证码续期（若要无人值守读验证码，需在 iPhone 开启「信息 → 短信转发」到本机；未开启时会发一次登录短信并弹系统通知）。Google Colab 直接调用本机 `colab` CLI，由 CLI 自己读写系统钥匙串里的登录态。
+- **Claude / Codex / LibTV** 复用官方 CLI 已在磁盘上存好的 token —— 无需粘贴。前两家由 quota-watch 就地刷新;LibTV 的登录态以 `libtv login` 最后写入的为准(过期后重新登录)。Google Colab 直接调用本机 `colab` CLI，由 CLI 自己读写系统钥匙串里的登录态。
 - **Antigravity** 直接调用官方 `agy` CLI（`agy usage --json`），quota-watch 不读取也不提取任何 Antigravity OAuth 令牌。
 - 你提供的凭据(GLM / Kimi / OpenCode Go)只写进本机 `~/.quota-watch/data.db`(权限 600)。
 - 凭据只留在本地,只用于调各家自己的配额接口,从不上传。网页只收到凭据的**字段名**。

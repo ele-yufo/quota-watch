@@ -212,12 +212,7 @@ the file at startup — restart it after editing (the dashboard picks the change
 
 - **Claude / Codex / LibTV** reuse the tokens their official CLIs already
   stored on disk — nothing to paste. quota-watch refreshes the first two in place;
-  LibTV's login is kept alive by `scripts/libtv-keepalive.py` (LaunchAgent
-  `com.yufo.libtv-keepalive`, every 12h): it syncs the browser login and touches
-  the web session, and since LibTV tokens expire after a fixed 30 days it starts
-  a phone-code re-login on day 27 (unattended code reading needs iPhone Text
-  Message Forwarding to this Mac; otherwise it sends one login SMS and a desktop
-  notification).
+  LibTV's login is whatever `libtv login` last wrote (re-run it when it expires).
   Google Colab delegates directly to the installed `colab` CLI so its keyring-backed
   OAuth credentials never leave Python's keyring handler.
 - **Antigravity** delegates directly to the official `agy` CLI (`agy usage --json`):
