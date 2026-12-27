@@ -17,23 +17,70 @@
 import { homedir, platform, userInfo } from "node:os";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import {
-  claudeKeychainServiceNames,
+  claudeKeychainServiceNamesAsync,
   grokTokensPath,
   invalidateClaudeKeychainCache,
   invalidateSunoKeychainCache,
+  SUNO_PROACTIVE_REFRESH_WINDOW_MS,
   sunoAntigravityTokensPath,
   sunoOwnTokensPath,
 } from "./credential-source.js";
 
-/** Refresh HTTP timeout — a hung token endpoint must not wedge the poll loop. */
-const REFRESH_TIMEOUT_MS = 15_000;
+/** Refresh HTTP timeout — generous enough that a slow-but-accepted rotating
+ *  refresh_token exchange (Suno/Codex/Grok) is not aborted mid-flight before
+ *  the rotated refresh token can be persisted, while still bounding hangs. */
+const REFRESH_TIMEOUT_MS = 45_000;
 
 export interface RefreshedTokens {
   accessToken: string;
   refreshToken: string;
   expiresAt: number; // epoch ms
+}
+
+export type RefreshFailureKind =
+  | "http"
+  | "timeout"
+  | "network"
+  | "no_refresh_token"
+  | "invalid_response";
+
+export interface RefreshFailure {
+  kind: RefreshFailureKind;
+  status?: number;
+  errorCode?: string;
+  message: string;
+  at: number;
+}
+
+type RefreshAttempt =
+  | { ok: true; tokens: RefreshedTokens }
+  | { ok: false; failure: RefreshFailure };
+
+const lastFailures = new Map<string, RefreshFailure>();
+
+/** Why the most recent refreshAndPersist(slug) returned null — null when it
+ *  succeeded or has not run yet. Never contains token material. */
+export function lastRefreshFailure(providerSlug: string): RefreshFailure | null {
+  return lastFailures.get(providerSlug) ?? null;
+}
+
+/** Forget any recorded refresh failure for a provider (mainly for tests). */
+export function clearRefreshFailure(providerSlug: string): void {
+  lastFailures.delete(providerSlug);
+}
+
+function execSecurityAsync(args: string[], timeout = 5000): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile("security", args, { encoding: "utf-8", timeout }, (err, stdout) => {
+      if (err) {
+        reject(err);
+        return;
+      }
+      resolve(typeof stdout === "string" ? stdout : String(stdout));
+    });
+  });
 }
 
 interface RefreshSpec {
@@ -154,8 +201,9 @@ function readSunoAntigravitySource(): SunoAntigravitySource | null {
 async function refreshSunoAntigravity(
   source: SunoAntigravitySource,
   spec: RefreshSpec,
-): Promise<RefreshedTokens | null> {
-  const refreshed = await refreshWithSpec(
+  opts: { forceMirror?: boolean } = {},
+): Promise<RefreshAttempt> {
+  const attempt = await refreshWithSpec(
     {
       ...spec,
       tokenUrl: source.tokenUrl,
@@ -166,13 +214,18 @@ async function refreshSunoAntigravity(
     source.refreshToken,
     source.clientId,
   );
-  if (!refreshed) return null;
-  writeSunoOwnTokens(refreshed, { clientId: source.clientId });
+  if (!attempt.ok) return attempt;
+  const refreshed = attempt.tokens;
+  writeSunoOwnTokens(refreshed, {
+    clientId: source.clientId,
+    expectedRefreshToken: source.refreshToken,
+    force: opts.forceMirror,
+  });
 
   try {
     const nowRaw = JSON.parse(readFileSync(source.path, "utf-8")) as Record<string, unknown>;
     const nowEntry = nowRaw[source.key];
-    if (!nowEntry || typeof nowEntry !== "object") return refreshed;
+    if (!nowEntry || typeof nowEntry !== "object") return attempt;
     const entry = nowEntry as Record<string, unknown>;
     const token =
       entry.token && typeof entry.token === "object"
@@ -181,7 +234,7 @@ async function refreshSunoAntigravity(
     if (!token || token.refresh_token !== source.refreshToken) {
       // Another process (Antigravity itself) rotated it mid-flight: keep
       // their file state; our in-memory tokens are still good for this poll.
-      return refreshed;
+      return attempt;
     }
     token.access_token = refreshed.accessToken;
     token.refresh_token = refreshed.refreshToken;
@@ -195,7 +248,7 @@ async function refreshSunoAntigravity(
   } catch {
     // best effort — the refreshed token still works for this poll
   }
-  return refreshed;
+  return attempt;
 }
 
 // ── Suno: quota-watch's own durable token store ───────────────────────
@@ -241,10 +294,13 @@ function readSunoOwnSource(): SunoOwnSource | null {
   }
 }
 
-/** Persist refreshed tokens into quota-watch's private Suno store (0600). */
+/** Persist refreshed tokens into quota-watch's private Suno store (0600).
+ *  Bypasses the downgrade guard when overwriting the exact refreshToken we
+ *  just rotated (CAS match) or when `force` is set after an older own token
+ *  failed and a fallback store recovered. */
 function writeSunoOwnTokens(
   tokens: RefreshedTokens,
-  meta: { clientId?: string } = {},
+  meta: { clientId?: string; expectedRefreshToken?: string; force?: boolean } = {},
 ): void {
   const path = sunoOwnTokensPath();
   try {
@@ -253,7 +309,12 @@ function writeSunoOwnTokens(
     try {
       existing = JSON.parse(readFileSync(path, "utf-8")) as Record<string, unknown>;
       const existingExp = parseSunoTime(existing.expiresAt ?? existing.expires_at ?? existing.expiry);
-      if (existingExp > tokens.expiresAt) return; // never downgrade a newer mirror
+      const existingRt = existing.refreshToken ?? existing.refresh_token;
+      const isCasMatch =
+        typeof meta.expectedRefreshToken === "string" &&
+        meta.expectedRefreshToken.length > 0 &&
+        existingRt === meta.expectedRefreshToken;
+      if (!meta.force && !isCasMatch && existingExp > tokens.expiresAt) return;
     } catch {
       // first write
     }
@@ -277,8 +338,8 @@ function writeSunoOwnTokens(
 async function refreshSunoOwn(
   source: SunoOwnSource,
   spec: RefreshSpec,
-): Promise<RefreshedTokens | null> {
-  const refreshed = await refreshWithSpec(
+): Promise<RefreshAttempt> {
+  const attempt = await refreshWithSpec(
     {
       ...spec,
       tokenUrl: spec.tokenUrl,
@@ -289,9 +350,12 @@ async function refreshSunoOwn(
     source.refreshToken,
     source.clientId,
   );
-  if (!refreshed) return null;
-  writeSunoOwnTokens(refreshed, { clientId: source.clientId });
-  return refreshed;
+  if (!attempt.ok) return attempt;
+  writeSunoOwnTokens(attempt.tokens, {
+    clientId: source.clientId,
+    expectedRefreshToken: source.refreshToken,
+  });
+  return attempt;
 }
 
 // NOTE: scope is intentionally NOT sent — platform.claude.com returns HTTP 400
@@ -420,11 +484,91 @@ const SPECS: RefreshSpec[] = [
   },
 ];
 
+function sanitizeOAuthError(status: number, bodyText: string): { errorCode?: string; message: string } {
+  const trimmed = bodyText.trim().slice(0, 1024);
+  if (trimmed.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmed) as { error?: unknown; error_description?: unknown };
+      const code =
+        typeof parsed.error === "string"
+          ? parsed.error.replace(/\s+/g, " ").trim().slice(0, 64)
+          : undefined;
+      const desc =
+        typeof parsed.error_description === "string"
+          ? parsed.error_description.replace(/\s+/g, " ").trim().slice(0, 80)
+          : undefined;
+      if (code) {
+        return {
+          errorCode: code,
+          message: `refresh HTTP ${status}: ${code}${desc ? ` (${desc})` : ""}`,
+        };
+      }
+    } catch {
+      // non-JSON body
+    }
+  }
+  return { message: `refresh HTTP ${status}` };
+}
+
+function extractNetCode(err: unknown): string | null {
+  if (!(err instanceof Error)) return null;
+  const own = (node: Error) => {
+    const code = (node as NodeJS.ErrnoException).code;
+    return typeof code === "string" ? code : null;
+  };
+  const cause = err.cause as { code?: unknown; errors?: unknown } | undefined;
+  if (cause && typeof cause.code === "string") return cause.code;
+  const code = own(err);
+  if (code !== null) return code;
+  if (cause && Array.isArray(cause.errors)) {
+    for (const member of cause.errors) {
+      if (member instanceof Error) {
+        const memberCode = own(member);
+        if (memberCode !== null) return memberCode;
+      }
+    }
+  }
+  return null;
+}
+
+function classifyRefreshError(err: unknown): RefreshFailure {
+  const at = Date.now();
+  const name = (err as { name?: unknown } | null)?.name;
+  if (name === "TimeoutError" || name === "AbortError") {
+    return {
+      kind: "timeout",
+      message: `refresh timed out after ${REFRESH_TIMEOUT_MS}ms`,
+      at,
+    };
+  }
+  const causeCode = extractNetCode(err);
+  const base = err instanceof Error ? err.message : String(err);
+  const detail = (causeCode && !base.includes(causeCode) ? `${base} (${causeCode})` : base)
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 120);
+  return {
+    kind: "network",
+    message: `refresh network error: ${detail || "unknown"}`,
+    at,
+  };
+}
+
+/** Transient transport / upstream-5xx failures that should back off briefly
+ *  and should not trigger stale-store fallback probing. */
+export function isTransientRefreshFailure(
+  failure: RefreshFailure | null | undefined,
+): boolean {
+  if (!failure) return false;
+  if (failure.kind === "timeout" || failure.kind === "network") return true;
+  return failure.kind === "http" && failure.status !== undefined && failure.status >= 500;
+}
+
 async function refreshWithSpec(
   spec: RefreshSpec,
   refreshToken: string,
   clientIdOverride?: string,
-): Promise<RefreshedTokens | null> {
+): Promise<RefreshAttempt> {
   try {
     const body: Record<string, string> = {
       grant_type: "refresh_token",
@@ -449,23 +593,67 @@ async function refreshWithSpec(
       ...init,
       signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS),
     });
-    if (!res.ok) return null;
-    const data = (await res.json()) as {
-      access_token?: string;
-      refresh_token?: string;
-      expires_in?: number;
-    };
-    if (!data.access_token) return null;
+    if (!res.ok) {
+      const bodyText =
+        typeof res.text === "function" ? await res.text().catch(() => "") : "";
+      const info = sanitizeOAuthError(res.status, bodyText);
+      return {
+        ok: false,
+        failure: {
+          kind: "http",
+          status: res.status,
+          errorCode: info.errorCode,
+          message: info.message,
+          at: Date.now(),
+        },
+      };
+    }
+    let parsed: unknown;
+    try {
+      parsed = await res.json();
+    } catch {
+      return {
+        ok: false,
+        failure: {
+          kind: "invalid_response",
+          message: "refresh endpoint returned invalid JSON",
+          at: Date.now(),
+        },
+      };
+    }
+    const data =
+      parsed && typeof parsed === "object"
+        ? (parsed as { access_token?: unknown; refresh_token?: unknown; expires_in?: unknown })
+        : null;
+    if (!data || typeof data.access_token !== "string" || !data.access_token) {
+      return {
+        ok: false,
+        failure: {
+          kind: "invalid_response",
+          message: "refresh endpoint returned no access_token",
+          at: Date.now(),
+        },
+      };
+    }
     const expiresIn =
-      typeof data.expires_in === "number" ? data.expires_in : spec.expiresDefaultSec;
+      typeof data.expires_in === "number" && Number.isFinite(data.expires_in) && data.expires_in > 0
+        ? data.expires_in
+        : spec.expiresDefaultSec;
+    const nextRefreshToken =
+      typeof data.refresh_token === "string" && data.refresh_token
+        ? data.refresh_token
+        : refreshToken;
     return {
-      accessToken: data.access_token,
-      // refresh_token may rotate (codex always does); fall back to the old one
-      refreshToken: data.refresh_token ?? refreshToken,
-      expiresAt: Date.now() + expiresIn * 1000,
+      ok: true,
+      tokens: {
+        accessToken: data.access_token,
+        // refresh_token may rotate (codex always does); fall back to the old one
+        refreshToken: nextRefreshToken,
+        expiresAt: Date.now() + expiresIn * 1000,
+      },
     };
-  } catch {
-    return null;
+  } catch (err) {
+    return { ok: false, failure: classifyRefreshError(err) };
   }
 }
 
@@ -473,16 +661,16 @@ async function refreshWithSpec(
  * Refresh + persist for a file-based provider. Reads the credential file once,
  * exchanges its refresh_token, and writes the fresh tokens back. Returns null
  * if the provider isn't file-based or the refresh failed (caller treats as
- * needs-relogin).
+ * needs-relogin and may inspect lastRefreshFailure(providerSlug)).
  */
-// ── macOS Keychain fallback (Claude only) ──────────────────────────────
+// ── macOS Keychain fallback (Claude / Suno) ────────────────────────────
 // Claude Code on macOS may store the OAuth blob in the login Keychain
 // (service "Claude Code-credentials", same JSON shape) instead of
 // .credentials.json. Keychain-only installs could never refresh: the refresher
-// read a missing file and gave up, so the access token expired forever. The
-// blob travels through the `security` CLI both ways — note the JSON passes
-// as an argv briefly during the write, the same exposure the official CLI
-// tooling accepts.
+// read a missing file and gave up, so the access token expired forever. All
+// `security` calls run asynchronously via execFile so a slow or locked
+// Keychain never stalls the Node event loop or causes unrelated providers to
+// time out mid-refresh.
 
 const KEYCHAIN_SERVICE = "Claude Code-credentials";
 
@@ -495,22 +683,14 @@ interface KeychainEntry {
   args: string[];
 }
 
-function keychainSecret(args: string[]): string {
-  return execFileSync("security", ["find-generic-password", ...args, "-w"], {
-    encoding: "utf-8",
-    timeout: 5000,
-    stdio: ["ignore", "pipe", "pipe"],
-  }).trim();
+async function keychainSecret(args: string[]): Promise<string> {
+  return (await execSecurityAsync(["find-generic-password", ...args, "-w"], 5000)).trim();
 }
 
 /** The item's account attribute as `security` prints it without `-w`. */
-function keychainAccount(args: string[]): string {
+async function keychainAccount(args: string[]): Promise<string> {
   try {
-    const attrs = execFileSync("security", ["find-generic-password", ...args], {
-      encoding: "utf-8",
-      timeout: 5000,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    const attrs = await execSecurityAsync(["find-generic-password", ...args], 5000);
     return attrs.match(/^\s*"acct"<blob>="(.*)"\s*$/m)?.[1] ?? "";
   } catch {
     return "";
@@ -518,14 +698,14 @@ function keychainAccount(args: string[]): string {
 }
 
 /** The item named by `args`, when it holds a refresh token for `spec`. */
-function entryWithRefreshToken(
+async function entryWithRefreshToken(
   spec: RefreshSpec,
   service: string,
   args: string[],
   account: string,
-): KeychainEntry | null {
+): Promise<KeychainEntry | null> {
   try {
-    const raw = keychainSecret(args);
+    const raw = await keychainSecret(args);
     const parsed = JSON.parse(raw) as Record<string, unknown>;
     const rt = spec.readRefreshToken(parsed);
     if (typeof rt !== "string" || !rt) return null;
@@ -554,34 +734,35 @@ function entryWithRefreshToken(
  * 2026-11: Claude red with HTTP 401 until Claude Code itself happened to
  * refresh).
  */
-function keychainRead(spec: RefreshSpec): KeychainEntry | null {
+async function keychainRead(spec: RefreshSpec): Promise<KeychainEntry | null> {
   if (platform() !== "darwin") return null;
   const username = userInfo().username;
-  const find = (service: string): KeychainEntry | null => {
+  const find = async (service: string): Promise<KeychainEntry | null> => {
     for (const extra of [["-a", username], []] as string[][]) {
       const args = [...extra, "-s", service];
       const knownAccount = extra.length > 0 ? username : "";
-      const entry = entryWithRefreshToken(spec, service, args, knownAccount);
-      if (entry) return knownAccount ? entry : { ...entry, account: keychainAccount(args) };
+      const entry = await entryWithRefreshToken(spec, service, args, knownAccount);
+      if (entry) {
+        return knownAccount ? entry : { ...entry, account: await keychainAccount(args) };
+      }
     }
     return null;
   };
-  const plain = find(KEYCHAIN_SERVICE);
+  const plain = await find(KEYCHAIN_SERVICE);
   if (plain) return plain;
   // dump-keychain is slow — only worth it once the plain name came up empty
-  for (const service of claudeKeychainServiceNames().slice(1)) {
-    const suffixed = find(service);
+  for (const service of (await claudeKeychainServiceNamesAsync()).slice(1)) {
+    const suffixed = await find(service);
     if (suffixed) return suffixed;
   }
   return null;
 }
 
-function keychainWrite(entry: KeychainEntry, json: string): boolean {
+async function keychainWrite(entry: KeychainEntry, json: string): Promise<boolean> {
   try {
-    execFileSync(
-      "security",
+    await execSecurityAsync(
       ["add-generic-password", "-U", "-s", entry.service, "-a", entry.account, "-w", json],
-      { timeout: 5000, stdio: ["ignore", "ignore", "ignore"] },
+      5000,
     );
     return true;
   } catch {
@@ -589,12 +770,246 @@ function keychainWrite(entry: KeychainEntry, json: string): boolean {
   }
 }
 
+async function persistClaudeOrFileRefresh(
+  spec: RefreshSpec,
+  filePath: string,
+  raw: Record<string, unknown>,
+  rt: string,
+  keychainSource: KeychainEntry | null,
+  opts: { forceMirror?: boolean } = {},
+): Promise<RefreshAttempt> {
+  const clientId = spec.readClientId?.(raw) || spec.clientId;
+  const attempt = await refreshWithSpec(spec, rt, clientId);
+  if (!attempt.ok) return attempt;
+  const refreshed = attempt.tokens;
+  const mirrorMeta = { clientId, expectedRefreshToken: rt, force: opts.forceMirror };
+
+  if (keychainSource) {
+    // CAS against the SAME Keychain item: if someone else rotated it
+    // mid-flight, their state is newer — keep it, use our tokens in-memory
+    // only. Without the item's account attribute a targeted -U is impossible —
+    // skip the write rather than create a second item while the ORIGINAL
+    // keeps the now-invalidated refresh token.
+    const now = await entryWithRefreshToken(
+      spec,
+      keychainSource.service,
+      keychainSource.args,
+      keychainSource.account,
+    );
+    if (now && now.account) {
+      try {
+        const parsed = JSON.parse(now.raw) as Record<string, unknown>;
+        if (spec.readRefreshToken(parsed) === rt) {
+          spec.writeTokens(parsed, refreshed);
+          if (await keychainWrite(now, JSON.stringify(parsed))) {
+            // The credential reader caches a keychain read for a minute:
+            // left standing, the next poll would pick up the token that was
+            // just replaced, take a 401 for it, and start a refresh all over.
+            invalidateClaudeKeychainCache();
+            invalidateSunoKeychainCache();
+            if (spec.slug === "suno") writeSunoOwnTokens(refreshed, mirrorMeta);
+            return attempt;
+          }
+        } else {
+          // Another process rotated the Keychain item mid-flight — invalidate
+          // our 60s Keychain read cache so the next poll reads their newer item.
+          invalidateClaudeKeychainCache();
+          invalidateSunoKeychainCache();
+        }
+      } catch {
+        /* fall through — in-memory tokens still valid */
+      }
+    }
+    if (spec.slug === "suno") writeSunoOwnTokens(refreshed, mirrorMeta);
+    return attempt;
+  }
+
+  try {
+    // Compare-and-swap against the shared credential file: another process
+    // (the official CLI, cliproxyapi) may have refreshed while our exchange
+    // was in flight, and for rotating providers (codex, grok) overwriting
+    // with our stale read would destroy their newer refresh_token. If the
+    // on-disk refresh_token no longer matches the one we exchanged, their
+    // state is newer — keep their file, use our tokens in-memory only.
+    const now = JSON.parse(readFileSync(filePath, "utf-8")) as Record<string, unknown>;
+    if (spec.readRefreshToken(now) === rt) {
+      spec.writeTokens(now, refreshed);
+      // Atomic write: a crash mid-writeFileSync would leave the OFFICIAL CLI's
+      // credential file half-written — breaking the user's `claude`/`codex`
+      // login, not just ours. tmp+rename is crash-safe; the pid in the tmp
+      // name keeps two quota-watch processes from colliding. Residual race:
+      // a non-cooperating writer (the official CLI) can still replace the
+      // file between our compare above and this rename — a ms-scale window
+      // with no userspace fix short of a lock the other side honors.
+      const tmp = `${filePath}.qw-tmp-${process.pid}`;
+      writeFileSync(tmp, JSON.stringify(now, null, 2), { mode: 0o600 });
+      renameSync(tmp, filePath);
+    }
+  } catch {
+    // best effort — refresh succeeded in-memory; file write failure (concurrent
+    // CLI write truncating the file, EACCES) must not crash the poll loop.
+  }
+  if (spec.slug === "suno") writeSunoOwnTokens(refreshed, mirrorMeta);
+  return attempt;
+}
+
+interface SunoRefreshCandidate {
+  kind: "own" | "agy" | "claude-file" | "keychain";
+  expiresAt: number;
+  refreshToken: string;
+  run: (opts?: { forceMirror?: boolean }) => Promise<RefreshAttempt>;
+}
+
+async function refreshSuno(
+  spec: RefreshSpec,
+  filePath: string,
+  fileRaw: Record<string, unknown> | null,
+  fileRt: string | undefined,
+): Promise<RefreshedTokens | null> {
+  const own = readSunoOwnSource();
+  const agy = readSunoAntigravitySource();
+  // Push external shared stores (Antigravity, Claude Code file) before `own`
+  // so that on an equal-expiresAt tie (both hold the same mirrored token),
+  // the external store is refreshed and mirrored into `own` instead of `own`
+  // rotating the shared token without updating the external file. A strictly
+  // newer `own` still wins by expiresAt.
+  const diskCandidates: SunoRefreshCandidate[] = [];
+  if (agy) {
+    diskCandidates.push({
+      kind: "agy",
+      expiresAt: agy.expiresAt,
+      refreshToken: agy.refreshToken,
+      run: (opts) => refreshSunoAntigravity(agy, spec, opts),
+    });
+  }
+  if (fileRaw && fileRt) {
+    const fileExp = spec.readExpiresAt ? (spec.readExpiresAt(fileRaw) ?? -Infinity) : -Infinity;
+    diskCandidates.push({
+      kind: "claude-file",
+      expiresAt: fileExp,
+      refreshToken: fileRt,
+      run: (opts) => persistClaudeOrFileRefresh(spec, filePath, fileRaw, fileRt, null, opts),
+    });
+  }
+  if (own) {
+    diskCandidates.push({
+      kind: "own",
+      expiresAt: own.expiresAt,
+      refreshToken: own.refreshToken,
+      run: () => refreshSunoOwn(own, spec),
+    });
+  }
+
+  const readKeychainCandidate = async (): Promise<SunoRefreshCandidate | null> => {
+    const kc = await keychainRead(spec);
+    if (!kc) return null;
+    try {
+      const parsed = JSON.parse(kc.raw) as Record<string, unknown>;
+      const krt = spec.readRefreshToken(parsed);
+      if (!krt) return null;
+      const kcExp = spec.readExpiresAt ? (spec.readExpiresAt(parsed) ?? -Infinity) : Infinity;
+      return {
+        kind: "keychain",
+        expiresAt: kcExp,
+        refreshToken: krt,
+        run: (opts) => persistClaudeOrFileRefresh(spec, filePath, parsed, krt, kc, opts),
+      };
+    } catch {
+      return null;
+    }
+  };
+
+  const newestDiskExp = diskCandidates.reduce((m, c) => Math.max(m, c.expiresAt), -Infinity);
+  const diskStillLive = newestDiskExp > Date.now() - SUNO_PROACTIVE_REFRESH_WINDOW_MS;
+
+  const triedTokens = new Set<string>();
+  let primaryFailure: RefreshFailure | null = null;
+  let ownFailed = false;
+
+  const shouldStopFallback = (failure: RefreshFailure): boolean =>
+    isTransientRefreshFailure(failure) ||
+    (failure.kind === "http" && failure.status === 429);
+
+  const tryCandidates = async (
+    candidates: SunoRefreshCandidate[],
+  ): Promise<{ tokens?: RefreshedTokens; stopFallback?: boolean }> => {
+    const sorted = [...candidates].sort((a, b) => b.expiresAt - a.expiresAt);
+    for (const candidate of sorted) {
+      if (triedTokens.has(candidate.refreshToken)) continue;
+      triedTokens.add(candidate.refreshToken);
+      const attempt = await candidate.run({ forceMirror: ownFailed });
+      if (attempt.ok) return { tokens: attempt.tokens };
+      if (candidate.kind === "own") ownFailed = true;
+      // If a candidate stopped on a transient error (timeout/network/5xx) or
+      // rate limit (429), surface THAT failure rather than an earlier dead
+      // store's invalid_grant so the caller retries cleanly instead of sitting
+      // in a 10-minute permanent-failure backoff.
+      if (shouldStopFallback(attempt.failure)) {
+        primaryFailure = attempt.failure;
+        return { stopFallback: true };
+      }
+      primaryFailure ??= attempt.failure;
+    }
+    return {};
+  };
+
+  if (diskStillLive) {
+    // Normal proactive refresh: avoid touching macOS Keychain at all while
+    // disk stores hold an active login. Fall back to Keychain only if every
+    // disk token was rejected (e.g. invalid_grant after a fresh Claude re-login).
+    const first = await tryCandidates(diskCandidates);
+    if (first.tokens) {
+      lastFailures.delete(spec.slug);
+      return first.tokens;
+    }
+    if (!first.stopFallback) {
+      const kcCandidate = await readKeychainCandidate();
+      if (kcCandidate) {
+        const second = await tryCandidates([kcCandidate]);
+        if (second.tokens) {
+          lastFailures.delete(spec.slug);
+          return second.tokens;
+        }
+      }
+    }
+  } else {
+    // Disk tokens are absent or already expired: include Keychain up front so
+    // a fresh login in Claude Code Keychain beats an older dead disk token.
+    const kcCandidate = await readKeychainCandidate();
+    const all = kcCandidate ? [kcCandidate, ...diskCandidates] : diskCandidates;
+    const res = await tryCandidates(all);
+    if (res.tokens) {
+      lastFailures.delete(spec.slug);
+      return res.tokens;
+    }
+  }
+
+  lastFailures.set(
+    spec.slug,
+    primaryFailure ?? {
+      kind: "no_refresh_token",
+      message: "no refresh_token available",
+      at: Date.now(),
+    },
+  );
+  return null;
+}
+
 export async function refreshAndPersist(providerSlug: string): Promise<RefreshedTokens | null> {
   const spec = SPECS.find((s) => s.slug === providerSlug);
   if (!spec) return null;
 
+  lastFailures.delete(providerSlug);
+
   const filePath = spec.filePath();
-  if (!filePath) return null;
+  if (!filePath) {
+    lastFailures.set(providerSlug, {
+      kind: "no_refresh_token",
+      message: "credential file not found",
+      at: Date.now(),
+    });
+    return null;
+  }
 
   let raw: Record<string, unknown> | null = null;
   let keychainSource: KeychainEntry | null = null;
@@ -603,15 +1018,22 @@ export async function refreshAndPersist(providerSlug: string): Promise<Refreshed
     raw = JSON.parse(readFileSync(filePath, "utf-8")) as Record<string, unknown>;
     rt = raw ? spec.readRefreshToken(raw) : undefined;
   } catch {
-    // file missing/unreadable — claude falls back to the Keychain blob below
+    // file missing/unreadable — claude/suno fall back to Keychain / other stores
   }
+
+  // Suno owns a durable mirror + Antigravity store + Claude Code file/Keychain;
+  // handle its multi-store selection without blocking on Keychain up front.
+  if (spec.slug === "suno") {
+    return refreshSuno(spec, filePath, raw, rt);
+  }
+
   // On macOS, Claude Code keeps live OAuth entries in Keychain while an older
   // ~/.claude/.credentials.json may still linger on disk with a stale entry.
   // Check Keychain both when the file lacks a refresh token AND when the spec
   // supplies readExpiresAt so the fresher store always wins (and receives the
   // CAS write-back).
   if (spec.usesClaudeKeychain && (!rt || spec.readExpiresAt)) {
-    const kc = keychainRead(spec);
+    const kc = await keychainRead(spec);
     if (kc) {
       try {
         const parsed = JSON.parse(kc.raw) as Record<string, unknown>;
@@ -630,93 +1052,20 @@ export async function refreshAndPersist(providerSlug: string): Promise<Refreshed
       }
     }
   }
-  // Suno has two extra OAuth stores: quota-watch's own durable mirror and
-  // Antigravity's MCP token file. Use whichever login is freshest so a stale
-  // Claude Code entry cannot shadow a live one.
-  if (spec.slug === "suno") {
-    const claudeExp =
-      raw && rt && spec.readExpiresAt ? (spec.readExpiresAt(raw) ?? -Infinity) : -Infinity;
-    const own = readSunoOwnSource();
-    const agy = readSunoAntigravitySource();
-    const candidates = [
-      ...(own ? [{ expiresAt: own.expiresAt, refresh: () => refreshSunoOwn(own, spec) }] : []),
-      ...(agy ? [{ expiresAt: agy.expiresAt, refresh: () => refreshSunoAntigravity(agy, spec) }] : []),
-    ].sort((a, b) => b.expiresAt - a.expiresAt);
-    if (candidates.length > 0 && candidates[0]!.expiresAt >= claudeExp) {
-      for (const candidate of candidates) {
-        if (candidate.expiresAt < claudeExp) break;
-        const refreshed = await candidate.refresh();
-        if (refreshed) return refreshed;
-      }
-    }
-  }
-  if (!raw || !rt) return null;
-
-  const refreshed = await refreshWithSpec(spec, rt, spec.readClientId?.(raw));
-  if (!refreshed) return refreshed;
-
-  if (keychainSource) {
-    // CAS against the SAME Keychain item: if someone else rotated it
-    // mid-flight, their state is newer — keep it, use our tokens in-memory
-    // only. Without the item's account attribute a targeted -U is impossible —
-    // skip the write rather than create a second item while the ORIGINAL
-    // keeps the now-invalidated refresh token.
-    const now = entryWithRefreshToken(
-      spec,
-      keychainSource.service,
-      keychainSource.args,
-      keychainSource.account,
-    );
-    if (now && now.account) {
-      try {
-        const parsed = JSON.parse(now.raw) as Record<string, unknown>;
-        if (spec.readRefreshToken(parsed) === rt) {
-          spec.writeTokens(parsed, refreshed);
-          if (keychainWrite(now, JSON.stringify(parsed))) {
-            // The credential reader caches a keychain read for a minute:
-            // left standing, the next poll would pick up the token that was
-            // just replaced, take a 401 for it, and start a refresh all over.
-            invalidateClaudeKeychainCache();
-            invalidateSunoKeychainCache();
-            if (spec.slug === "suno") writeSunoOwnTokens(refreshed);
-            return refreshed;
-          }
-        }
-      } catch {
-        /* fall through — in-memory tokens still valid */
-      }
-    }
-    if (spec.slug === "suno") writeSunoOwnTokens(refreshed);
-    return refreshed;
+  if (!raw || !rt) {
+    lastFailures.set(providerSlug, {
+      kind: "no_refresh_token",
+      message: "no refresh_token available",
+      at: Date.now(),
+    });
+    return null;
   }
 
-  if (refreshed) {
-    try {
-      // Compare-and-swap against the shared credential file: another process
-      // (the official CLI, cliproxyapi) may have refreshed while our exchange
-      // was in flight, and for rotating providers (codex, grok) overwriting
-      // with our stale read would destroy their newer refresh_token. If the
-      // on-disk refresh_token no longer matches the one we exchanged, their
-      // state is newer — keep their file, use our tokens in-memory only.
-      const now = JSON.parse(readFileSync(filePath, "utf-8")) as Record<string, unknown>;
-      if (spec.readRefreshToken(now) === rt) {
-        spec.writeTokens(now, refreshed);
-        // Atomic write: a crash mid-writeFileSync would leave the OFFICIAL CLI's
-        // credential file half-written — breaking the user's `claude`/`codex`
-        // login, not just ours. tmp+rename is crash-safe; the pid in the tmp
-        // name keeps two quota-watch processes from colliding. Residual race:
-        // a non-cooperating writer (the official CLI) can still replace the
-        // file between our compare above and this rename — a ms-scale window
-        // with no userspace fix short of a lock the other side honors.
-        const tmp = `${filePath}.qw-tmp-${process.pid}`;
-        writeFileSync(tmp, JSON.stringify(now, null, 2), { mode: 0o600 });
-        renameSync(tmp, filePath);
-      }
-    } catch {
-      // best effort — refresh succeeded in-memory; file write failure (concurrent
-      // CLI write truncating the file, EACCES) must not crash the poll loop.
-    }
-    if (spec.slug === "suno") writeSunoOwnTokens(refreshed);
+  const attempt = await persistClaudeOrFileRefresh(spec, filePath, raw, rt, keychainSource);
+  if (!attempt.ok) {
+    lastFailures.set(providerSlug, attempt.failure);
+    return null;
   }
-  return refreshed;
+  lastFailures.delete(providerSlug);
+  return attempt.tokens;
 }

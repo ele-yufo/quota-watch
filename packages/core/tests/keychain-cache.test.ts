@@ -7,11 +7,16 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
  * by one failed read outlived it into the next, successful-but-empty one.
  */
 
-const fake = vi.hoisted(() => ({ execFileSync: vi.fn(), items: {} as Record<string, string> }));
+const fake = vi.hoisted(() => ({
+  execFileSync: vi.fn(),
+  execFile: vi.fn(),
+  items: {} as Record<string, string>,
+}));
 
 vi.mock('node:child_process', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   execFileSync: fake.execFileSync,
+  execFile: fake.execFile,
 }));
 vi.mock('node:os', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -21,9 +26,12 @@ vi.mock('node:os', async (importOriginal) => ({
   userInfo: () => ({ username: 'yufo' }),
 }));
 
-const { resolveCliTokens, claudeKeychainReadError, invalidateClaudeKeychainCache } = await import(
-  '../src/auth/credential-source.js'
-);
+const {
+  resolveCliTokens,
+  resolveCliTokensAsync,
+  claudeKeychainReadError,
+  invalidateClaudeKeychainCache,
+} = await import('../src/auth/credential-source.js');
 
 const SERVICE = 'Claude Code-credentials';
 const login = (accessToken: string) =>
@@ -41,8 +49,7 @@ beforeEach(() => {
   fake.items = {};
   keychainAnswers = 'item';
   invalidateClaudeKeychainCache();
-  fake.execFileSync.mockReset();
-  fake.execFileSync.mockImplementation((file: string, args: string[]) => {
+  const handleSecurity = (file: string, args: string[]): string => {
     if (file !== 'security') throw new Error('unexpected binary');
     if (args[0] === 'dump-keychain') return '';
     const service = args[args.indexOf('-s') + 1]!;
@@ -51,7 +58,25 @@ beforeEach(() => {
       throw Object.assign(new Error('security: could not be found'), { stderr: 'could not be found' });
     }
     return args.includes('-w') ? fake.items[service]! : `"acct"<blob>="yufo"\n`;
-  });
+  };
+  fake.execFileSync.mockReset();
+  fake.execFileSync.mockImplementation(handleSecurity);
+  fake.execFile.mockReset();
+  fake.execFile.mockImplementation(
+    (
+      file: string,
+      args: string[],
+      _opts: unknown,
+      cb: (err: Error | null, stdout?: string, stderr?: string) => void,
+    ) => {
+      try {
+        cb(null, handleSecurity(file, args), '');
+      } catch (err) {
+        const e = err as Error & { stderr?: string };
+        cb(e, '', e.stderr ?? e.message);
+      }
+    },
+  );
 });
 
 describe('the keychain read cache', () => {
@@ -78,5 +103,37 @@ describe('the keychain read cache', () => {
     expect(resolveCliTokens('claude')).toBeNull();
     // the truth now is that there is no token — not that the keychain timed out
     expect(claudeKeychainReadError()).toBeNull();
+  });
+
+  it('async resolution uses non-blocking execFile and shares the cache and invalidation', async () => {
+    fake.items[SERVICE] = login('at-async-0');
+    expect((await resolveCliTokensAsync('claude'))?.accessToken).toBe('at-async-0');
+    expect(fake.execFile).toHaveBeenCalled();
+    expect(fake.execFileSync).not.toHaveBeenCalled();
+
+    fake.items[SERVICE] = login('at-async-1');
+    expect((await resolveCliTokensAsync('claude'))?.accessToken).toBe('at-async-0');
+    invalidateClaudeKeychainCache();
+    expect((await resolveCliTokensAsync('claude'))?.accessToken).toBe('at-async-1');
+  });
+
+  it('surfaces a clean timeout message (not raw command line) when async execFile is killed by timeout', async () => {
+    fake.execFile.mockImplementation(
+      (
+        _file: string,
+        _args: string[],
+        _opts: unknown,
+        cb: (err: Error | null, stdout?: string, stderr?: string) => void,
+      ) => {
+        const err = Object.assign(
+          new Error('Command failed: security find-generic-password -a yufo -s Claude Code-credentials -w\n'),
+          { killed: true, signal: 'SIGTERM', code: null },
+        );
+        cb(err, '', '');
+      },
+    );
+    expect(await resolveCliTokensAsync('claude')).toBeNull();
+    expect(claudeKeychainReadError()).toMatch(/timed out/i);
+    expect(claudeKeychainReadError()).not.toContain('Command failed:');
   });
 });

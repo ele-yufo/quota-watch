@@ -34,20 +34,36 @@ export {
 } from './api-server.js';
 export {
   resolveCliTokens,
+  resolveCliTokensAsync,
   readClaudeCliCredentials,
+  readClaudeCliCredentialsAsync,
   readCodexCliCredentials,
   readGrokCliCredentials,
   grokTokensPath,
   readLibtvCliCredentials,
   libtvCredentialsPath,
   readSunoMcpCredentials,
+  readSunoMcpCredentialsAsync,
   parseSunoMcpOAuthJson,
   type ResolvedTokens,
   type TokenSource,
 } from './auth/credential-source.js';
 export { readShellEnvVar } from './auth/shell-env.js';
-export { resolveCredentials, fetchWithRefresh, type QuotaFetcher } from './auth/token-manager.js';
-export { refreshAndPersist, type RefreshedTokens } from './auth/refresh.js';
+export {
+  resolveCredentials,
+  resolveCredentialsAsync,
+  fetchWithRefresh,
+  type QuotaFetcher,
+} from './auth/token-manager.js';
+export {
+  refreshAndPersist,
+  lastRefreshFailure,
+  clearRefreshFailure,
+  isTransientRefreshFailure,
+  type RefreshedTokens,
+  type RefreshFailure,
+  type RefreshFailureKind,
+} from './auth/refresh.js';
 export {
   PROVIDER_AUTH_META,
   getProviderAuthMeta,

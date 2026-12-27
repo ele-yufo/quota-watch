@@ -11,10 +11,10 @@ const REAL = JSON.stringify({
 });
 const DECOY = JSON.stringify({ mcpOAuth: { 'plugin:x': { accessToken: '', discoveryState: {} } } });
 
-const securityMock = vi.hoisted(() => ({ execFileSync: vi.fn() }));
+const securityMock = vi.hoisted(() => ({ execFile: vi.fn() }));
 vi.mock('node:child_process', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
-  execFileSync: securityMock.execFileSync,
+  execFile: securityMock.execFile,
 }));
 vi.mock('node:os', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -24,7 +24,7 @@ vi.mock('node:os', async (importOriginal) => ({
   userInfo: () => ({ username: 'yufo' }),
 }));
 
-const { refreshAndPersist } = await import('../src/auth/refresh.js');
+const { refreshAndPersist, lastRefreshFailure } = await import('../src/auth/refresh.js');
 
 interface ScriptedKeychain {
   byUser?: string;
@@ -37,33 +37,49 @@ interface ScriptedKeychain {
 function keychain(entries: ScriptedKeychain) {
   const writes = [] as string[][] & { lookups: string[][] };
   writes.lookups = [];
-  securityMock.execFileSync.mockImplementation((file: string, args: string[]) => {
-    if (file !== 'security') throw new Error('unexpected binary');
-    const [verb, ...rest] = args;
-    if (verb === 'dump-keychain') {
-      return entries.suffixed ? `class: "genp"\n    "svce"<blob>="${entries.suffixed.name}"\n` : '';
-    }
-    if (verb === 'add-generic-password') {
-      writes.push(args);
-      return '';
-    }
-    if (verb !== 'find-generic-password') throw new Error('unexpected verb');
-    writes.lookups.push(args);
-    const account = rest.includes('-a') ? rest[rest.indexOf('-a') + 1] : undefined;
-    const service = rest[rest.indexOf('-s') + 1];
-    const holder =
-      service === SERVICE ? entries : service === entries.suffixed?.name ? entries.suffixed : undefined;
-    if (!holder) throw new Error('could not be found');
-    if (account !== undefined) {
-      // asking without -w prints the entry's attributes; "acct" names the account
-      if (!rest.includes('-w')) return `"acct"<blob>="${account}"\n`;
-      if (account === 'yufo' && holder.byUser !== undefined) return holder.byUser;
-      throw new Error('could not be found');
-    }
-    if (!rest.includes('-w')) return '"acct"<blob>="legacy-account"\n';
-    if (holder.byService !== undefined) return holder.byService;
-    throw new Error('could not be found');
-  });
+  securityMock.execFile.mockImplementation(
+    (
+      file: string,
+      args: string[],
+      _opts: unknown,
+      cb: (err: Error | null, stdout?: string, stderr?: string) => void,
+    ) => {
+      const done = (fn: () => string) => {
+        try {
+          cb(null, fn(), '');
+        } catch (err) {
+          cb(err as Error, '', (err as Error).message);
+        }
+      };
+      done(() => {
+        if (file !== 'security') throw new Error('unexpected binary');
+        const [verb, ...rest] = args;
+        if (verb === 'dump-keychain') {
+          return entries.suffixed ? `class: "genp"\n    "svce"<blob>="${entries.suffixed.name}"\n` : '';
+        }
+        if (verb === 'add-generic-password') {
+          writes.push(args);
+          return '';
+        }
+        if (verb !== 'find-generic-password') throw new Error('unexpected verb');
+        writes.lookups.push(args);
+        const account = rest.includes('-a') ? rest[rest.indexOf('-a') + 1] : undefined;
+        const service = rest[rest.indexOf('-s') + 1];
+        const holder =
+          service === SERVICE ? entries : service === entries.suffixed?.name ? entries.suffixed : undefined;
+        if (!holder) throw new Error('could not be found');
+        if (account !== undefined) {
+          // asking without -w prints the entry's attributes; "acct" names the account
+          if (!rest.includes('-w')) return `"acct"<blob>="${account}"\n`;
+          if (account === 'yufo' && holder.byUser !== undefined) return holder.byUser;
+          throw new Error('could not be found');
+        }
+        if (!rest.includes('-w')) return '"acct"<blob>="legacy-account"\n';
+        if (holder.byService !== undefined) return holder.byService;
+        throw new Error('could not be found');
+      });
+    },
+  );
   return writes;
 }
 
@@ -124,12 +140,25 @@ describe('refreshAndPersist("claude") — keychain-only login', () => {
     expect(tokenFetch).not.toHaveBeenCalled();
   });
 
-  it('leaves a dead refresh token alone — nothing is written', async () => {
+  it('leaves a dead refresh token alone — nothing is written and records failure reason', async () => {
     const writes = keychain({ byUser: REAL, byService: DECOY });
-    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 400 })));
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: false,
+        status: 400,
+        text: async () => JSON.stringify({ error: 'invalid_grant' }),
+      })),
+    );
 
     expect(await refreshAndPersist('claude')).toBeNull();
     expect(writes).toHaveLength(0);
+    expect(lastRefreshFailure('claude')).toMatchObject({
+      kind: 'http',
+      status: 400,
+      errorCode: 'invalid_grant',
+      message: 'refresh HTTP 400: invalid_grant',
+    });
   });
 
   // ── Where the tokens are written back ───────────────────────────────
@@ -167,7 +196,7 @@ describe('refreshAndPersist("claude") — keychain-only login', () => {
     vi.stubGlobal('fetch', tokenEndpointAnswers(ROTATED));
 
     await refreshAndPersist('claude');
-    expect(securityMock.execFileSync.mock.calls.some(([, args]) => args[0] === 'dump-keychain')).toBe(false);
+    expect(securityMock.execFile.mock.calls.some(([, args]) => (args as string[])[0] === 'dump-keychain')).toBe(false);
   });
 
   it('an item rotated by someone else mid-flight is left alone — their state is the newer one', async () => {

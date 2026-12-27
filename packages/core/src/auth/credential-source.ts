@@ -6,7 +6,7 @@
  * official CLIs (Claude Code, Codex) already logged in and refresh on disk.
  * The TokenManager layers proactive refresh on top of this.
  */
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { homedir, platform, userInfo } from "node:os";
 import { join } from "node:path";
@@ -96,6 +96,8 @@ function parseClaudeOAuthJson(raw: string): ResolvedTokens | null {
  * there may be nobody to click "Allow".
  */
 let keychainCache: { tokens: ResolvedTokens | null; readAt: number } | null = null;
+let keychainCacheGen = 0;
+let claudeKeychainInFlight: Promise<ResolvedTokens | null> | null = null;
 // Success re-reads every 60s so token rotation is picked up quickly; failures
 // back off 5min — a blocked `security` call stalls the daemon's event loop
 // for up to its 5s timeout, so an uncached retry on every 10-60s poll would
@@ -122,11 +124,49 @@ export function claudeKeychainReadError(): string | null {
  * minute, and the poll after the refresh would take a 401 for it.
  */
 export function invalidateClaudeKeychainCache(): void {
+  keychainCacheGen += 1;
   keychainCache = null;
+  claudeKeychainInFlight = null;
+}
+
+function execSecurityAsync(
+  args: string[],
+  opts: { timeout: number; maxBuffer?: number },
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      "security",
+      args,
+      { encoding: "utf-8", ...opts },
+      (err, stdout, stderr) => {
+        if (err) {
+          const e = err as Error & { stderr?: string; killed?: boolean; signal?: string | null };
+          const stderrText = typeof stderr === "string" ? stderr.trim() : "";
+          if (e.killed && !stderrText) {
+            reject(new Error(`keychain read timed out after ${opts.timeout}ms`));
+            return;
+          }
+          if (stderrText && !e.stderr) {
+            e.stderr = stderrText;
+          }
+          reject(e);
+          return;
+        }
+        resolve(typeof stdout === "string" ? stdout : String(stdout));
+      },
+    );
+  });
 }
 
 /** `security` failures open with the whole command line; keep the line that says why. */
 export function describeKeychainError(err: unknown): string {
+  if (err instanceof Error) {
+    const e = err as Error & { stderr?: unknown; killed?: boolean; signal?: string | null };
+    const stderr = typeof e.stderr === "string" ? e.stderr.trim() : "";
+    if (e.killed && !stderr) {
+      return `keychain read timed out (${e.signal ?? "killed"})`;
+    }
+  }
   const text =
     err instanceof Error
       ? String((err as { stderr?: unknown }).stderr || err.message)
@@ -187,6 +227,18 @@ export function claudeKeychainServiceNames(): string[] {
   }
 }
 
+export async function claudeKeychainServiceNamesAsync(): Promise<string[]> {
+  try {
+    const dump = await execSecurityAsync(["dump-keychain"], {
+      timeout: 15_000,
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    return parseKeychainServiceNames(dump);
+  } catch {
+    return [KEYCHAIN_SERVICE_PREFIX];
+  }
+}
+
 function readClaudeKeychainCredentials(): ResolvedTokens | null {
   if (platform() !== "darwin") return null;
   if (keychainCache) {
@@ -231,14 +283,93 @@ function readClaudeKeychainCredentials(): ResolvedTokens | null {
     );
   }
   if (!tokens) {
-    tokens = probeKeychainServices(
-      claudeKeychainServiceNames().slice(1),
-      (service) => readSecret(service),
+    const suffixed = claudeKeychainServiceNames().slice(1);
+    tokens = probeKeychainServices(suffixed, (service) =>
+      readSecret(service, ["-a", username]),
     );
+    if (!tokens) {
+      tokens = probeKeychainServices(suffixed, (service) => readSecret(service));
+    }
   }
   keychainCache = { tokens, readAt: Date.now() };
   if (tokens) lastKeychainError = null;
   return tokens;
+}
+
+async function readClaudeKeychainCredentialsAsync(): Promise<ResolvedTokens | null> {
+  if (platform() !== "darwin") return null;
+  if (keychainCache) {
+    const ttl = keychainCache.tokens ? KEYCHAIN_OK_MS : KEYCHAIN_FAIL_MS;
+    if (Date.now() - keychainCache.readAt < ttl) return keychainCache.tokens;
+  }
+  if (claudeKeychainInFlight) return claudeKeychainInFlight;
+  const gen = keychainCacheGen;
+  const run = (async (): Promise<ResolvedTokens | null> => {
+    if (gen === keychainCacheGen) lastKeychainError = null;
+    const readSecret = async (service: string, extra: string[] = []): Promise<string> => {
+      try {
+        return await execSecurityAsync(
+          ["find-generic-password", ...extra, "-s", service, "-w"],
+          { timeout: 5000 },
+        );
+      } catch (err) {
+        if (gen === keychainCacheGen) {
+          lastKeychainError = describeKeychainError(err);
+        }
+        throw err;
+      }
+    };
+    const probeAsync = async (
+      services: string[],
+      reader: (service: string) => Promise<string>,
+    ): Promise<ResolvedTokens | null> => {
+      for (const service of services) {
+        try {
+          const parsed = parseClaudeOAuthJson((await reader(service)).trim());
+          if (parsed?.accessToken) return parsed;
+        } catch {
+          // entry unreadable — try next
+        }
+      }
+      return null;
+    };
+    const username = userInfo().username;
+    let tokens = await probeAsync([KEYCHAIN_SERVICE_PREFIX], (service) =>
+      readSecret(service, ["-a", username]),
+    );
+    if (!tokens) {
+      tokens = await probeAsync([KEYCHAIN_SERVICE_PREFIX], (service) =>
+        readSecret(service),
+      );
+    }
+    if (!tokens) {
+      const suffixed = (await claudeKeychainServiceNamesAsync()).slice(1);
+      tokens = await probeAsync(suffixed, (service) =>
+        readSecret(service, ["-a", username]),
+      );
+      if (!tokens) {
+        tokens = await probeAsync(suffixed, (service) => readSecret(service));
+      }
+    }
+    if (gen === keychainCacheGen) {
+      keychainCache = { tokens, readAt: Date.now() };
+      if (tokens) lastKeychainError = null;
+    }
+    return tokens;
+  })();
+  claudeKeychainInFlight = run;
+  try {
+    return await run;
+  } finally {
+    if (claudeKeychainInFlight === run) claudeKeychainInFlight = null;
+  }
+}
+
+/** Async counterpart of readClaudeCliCredentials — never blocks the event loop
+ *  when macOS Keychain stalls. */
+export async function readClaudeCliCredentialsAsync(): Promise<ResolvedTokens | null> {
+  const path = join(homedir(), ".claude", ".credentials.json");
+  return readWithCache(path, parseClaudeOAuthJson) ?? (await readClaudeKeychainCredentialsAsync());
 }
 
 /** Codex CLI's ~/.codex/auth.json — { tokens: {access_token, refresh_token, id_token, account_id} } */
@@ -494,11 +625,20 @@ export function parseSunoMcpOAuthJson(raw: string): ResolvedTokens | null {
   return null;
 }
 
+/** Proactive refresh lead time for Suno MCP tokens (15-min access token TTL).
+ *  Shared between suno.ts and the credential reader so Keychain probing is
+ *  skipped whenever quota-watch's own durable store already holds a live token. */
+export const SUNO_PROACTIVE_REFRESH_WINDOW_MS = 120_000;
+
 let sunoKeychainCache: { tokens: ResolvedTokens | null; readAt: number } | null = null;
+let sunoKeychainCacheGen = 0;
+let sunoKeychainInFlight: Promise<ResolvedTokens | null> | null = null;
 
 /** Forget cached Suno MCP keychain read after a refresh wrote new tokens. */
 export function invalidateSunoKeychainCache(): void {
+  sunoKeychainCacheGen += 1;
   sunoKeychainCache = null;
+  sunoKeychainInFlight = null;
 }
 
 function readSunoKeychainCredentials(): ResolvedTokens | null {
@@ -530,10 +670,68 @@ function readSunoKeychainCredentials(): ResolvedTokens | null {
     tokens = probe([KEYCHAIN_SERVICE_PREFIX], (s) => readSecret(s));
   }
   if (!tokens) {
-    tokens = probe(claudeKeychainServiceNames().slice(1), (s) => readSecret(s));
+    const suffixed = claudeKeychainServiceNames().slice(1);
+    tokens = probe(suffixed, (s) => readSecret(s, ["-a", username]));
+    if (!tokens) {
+      tokens = probe(suffixed, (s) => readSecret(s));
+    }
   }
   sunoKeychainCache = { tokens, readAt: Date.now() };
   return tokens;
+}
+
+async function readSunoKeychainCredentialsAsync(): Promise<ResolvedTokens | null> {
+  if (platform() !== "darwin") return null;
+  if (sunoKeychainCache) {
+    const ttl = sunoKeychainCache.tokens ? KEYCHAIN_OK_MS : KEYCHAIN_FAIL_MS;
+    if (Date.now() - sunoKeychainCache.readAt < ttl) return sunoKeychainCache.tokens;
+  }
+  if (sunoKeychainInFlight) return sunoKeychainInFlight;
+  const gen = sunoKeychainCacheGen;
+  const run = (async (): Promise<ResolvedTokens | null> => {
+    const readSecret = (service: string, extra: string[] = []) =>
+      execSecurityAsync(["find-generic-password", ...extra, "-s", service, "-w"], {
+        timeout: 5000,
+      });
+    const probeAsync = async (
+      services: string[],
+      reader: (service: string) => Promise<string>,
+    ): Promise<ResolvedTokens | null> => {
+      for (const service of services) {
+        try {
+          const parsed = parseSunoMcpOAuthJson((await reader(service)).trim());
+          if (parsed?.accessToken) return parsed;
+        } catch {
+          // entry missing or lacks suno mcpOAuth — try next
+        }
+      }
+      return null;
+    };
+    const username = userInfo().username;
+    let tokens = await probeAsync([KEYCHAIN_SERVICE_PREFIX], (s) =>
+      readSecret(s, ["-a", username]),
+    );
+    if (!tokens) {
+      tokens = await probeAsync([KEYCHAIN_SERVICE_PREFIX], (s) => readSecret(s));
+    }
+    if (!tokens) {
+      const suffixed = (await claudeKeychainServiceNamesAsync()).slice(1);
+      tokens = await probeAsync(suffixed, (s) => readSecret(s, ["-a", username]));
+      if (!tokens) {
+        tokens = await probeAsync(suffixed, (s) => readSecret(s));
+      }
+    }
+    if (gen === sunoKeychainCacheGen) {
+      sunoKeychainCache = { tokens, readAt: Date.now() };
+    }
+    return tokens;
+  })();
+  sunoKeychainInFlight = run;
+  try {
+    return await run;
+  } finally {
+    if (sunoKeychainInFlight === run) sunoKeychainInFlight = null;
+  }
 }
 
 /** Pick the freshest credential among multiple stores (highest expiresAt wins;
@@ -555,13 +753,12 @@ export function pickFreshestTokens(
   return best;
 }
 
-/** Suno MCP OAuth token from macOS Keychain (Claude Code), ~/.claude/.credentials.json,
- *  or Antigravity (~/.gemini/antigravity-cli/mcp_oauth_tokens.json).
- *  Compares expiresAt across all available stores so a stale ~/.claude/.credentials.json
- *  from an older install never shadows a fresher macOS Keychain entry. */
-export function readSunoMcpCredentials(): ResolvedTokens | null {
+function readSunoDiskCredentials(): [
+  ResolvedTokens | null,
+  ResolvedTokens | null,
+  ResolvedTokens | null,
+] {
   const fromOwn = readWithCache(sunoOwnTokensPath(), parseSunoOwnTokens);
-  const fromKeychain = readSunoKeychainCredentials();
   let fromClaudeFile: ResolvedTokens | null = null;
   const claudeFile = join(homedir(), ".claude", ".credentials.json");
   if (existsSync(claudeFile)) {
@@ -573,6 +770,37 @@ export function readSunoMcpCredentials(): ResolvedTokens | null {
   }
   const agyFile = sunoAntigravityTokensPath();
   const fromAgyFile = readWithCache(agyFile, parseSunoMcpOAuthJson);
+  return [fromOwn, fromClaudeFile, fromAgyFile];
+}
+
+function isSunoDiskTokenUnexpired(bestDisk: ResolvedTokens | null): boolean {
+  return bestDisk?.expiresAt !== undefined && bestDisk.expiresAt > Date.now();
+}
+
+/** Suno MCP OAuth token from quota-watch's own store, macOS Keychain (Claude Code),
+ *  ~/.claude/.credentials.json, or Antigravity (~/.gemini/antigravity-cli/mcp_oauth_tokens.json).
+ *  Skips Keychain probing while any disk store already holds an unexpired token
+ *  (including inside the proactive refresh lead window); once expired or absent,
+ *  compares expiresAt across all stores including Keychain so a fresh re-login wins. */
+export function readSunoMcpCredentials(): ResolvedTokens | null {
+  const [fromOwn, fromClaudeFile, fromAgyFile] = readSunoDiskCredentials();
+  const bestDisk = pickFreshestTokens([fromOwn, fromClaudeFile, fromAgyFile]);
+  if (isSunoDiskTokenUnexpired(bestDisk)) {
+    return bestDisk;
+  }
+  const fromKeychain = readSunoKeychainCredentials();
+  return pickFreshestTokens([fromOwn, fromKeychain, fromClaudeFile, fromAgyFile]);
+}
+
+/** Async counterpart of readSunoMcpCredentials — never blocks the event loop
+ *  when macOS Keychain stalls. */
+export async function readSunoMcpCredentialsAsync(): Promise<ResolvedTokens | null> {
+  const [fromOwn, fromClaudeFile, fromAgyFile] = readSunoDiskCredentials();
+  const bestDisk = pickFreshestTokens([fromOwn, fromClaudeFile, fromAgyFile]);
+  if (isSunoDiskTokenUnexpired(bestDisk)) {
+    return bestDisk;
+  }
+  const fromKeychain = await readSunoKeychainCredentialsAsync();
   return pickFreshestTokens([fromOwn, fromKeychain, fromClaudeFile, fromAgyFile]);
 }
 
@@ -591,6 +819,19 @@ export function resolveCliTokens(providerSlug: string): ResolvedTokens | null {
       return readSunoMcpCredentials();
     default:
       return null;
+  }
+}
+
+/** Async counterpart of resolveCliTokens — uses non-blocking Keychain reads for
+ *  macOS providers (claude, suno) so daemon polling never freezes the event loop. */
+export async function resolveCliTokensAsync(providerSlug: string): Promise<ResolvedTokens | null> {
+  switch (providerSlug) {
+    case "claude":
+      return readClaudeCliCredentialsAsync();
+    case "suno":
+      return readSunoMcpCredentialsAsync();
+    default:
+      return resolveCliTokens(providerSlug);
   }
 }
 

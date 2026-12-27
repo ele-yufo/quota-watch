@@ -8,16 +8,24 @@
  * isn't raced by pollNow + timer firing together.
  */
 import type { ProviderConfig, ProviderQuota } from "../types.js";
-import { resolveCliTokens } from "./credential-source.js";
-import { refreshAndPersist } from "./refresh.js";
+import {
+  resolveCliTokens,
+  resolveCliTokensAsync,
+  type ResolvedTokens,
+} from "./credential-source.js";
+import {
+  isTransientRefreshFailure,
+  lastRefreshFailure,
+  refreshAndPersist,
+} from "./refresh.js";
 import { getProviderAuthMeta } from "./provider-meta.js";
 import { readShellEnvVar } from "./shell-env.js";
 
-export function resolveCredentials(
+function applyResolvedCredentials(
   config: ProviderConfig,
+  cli: ResolvedTokens | null,
   opts: { siblingApiKeys?: string[] } = {},
 ): ProviderConfig {
-  const cli = resolveCliTokens(config.provider);
   // tokenExpiresAt rides along for adapters that need to tell an expired login
   // from an endpoint refusing a valid one (claude.ts). Never persisted: this
   // object exists for one fetch.
@@ -59,6 +67,26 @@ export function resolveCredentials(
   return { ...config, credentials };
 }
 
+export function resolveCredentials(
+  config: ProviderConfig,
+  opts: { siblingApiKeys?: string[] } = {},
+): ProviderConfig {
+  return applyResolvedCredentials(config, resolveCliTokens(config.provider), opts);
+}
+
+/** Async counterpart of resolveCredentials — avoids blocking the event loop on
+ *  macOS Keychain reads during daemon polling. */
+export async function resolveCredentialsAsync(
+  config: ProviderConfig,
+  opts: { siblingApiKeys?: string[] } = {},
+): Promise<ProviderConfig> {
+  const cli =
+    typeof resolveCliTokensAsync === "function"
+      ? await resolveCliTokensAsync(config.provider)
+      : resolveCliTokens(config.provider);
+  return applyResolvedCredentials(config, cli, opts);
+}
+
 export interface QuotaFetcher {
   fetchQuota(config: ProviderConfig): Promise<ProviderQuota>;
 }
@@ -71,8 +99,19 @@ const refreshLocks = new Map<string, Promise<ProviderQuota>>();
 // A refresh that just FAILED (dead/rotated refresh_token, auth endpoint 4xx)
 // is very likely to keep failing — retrying it on every poll POSTs the token
 // endpoint at base-interval speed (10-15s) for days. Back off 10 minutes.
+// Transient network/timeout failures use a shorter 60s backoff so a brief
+// outage does not strand a refreshable login for 10 minutes.
 const REFRESH_FAIL_BACKOFF_MS = 10 * 60_000;
-const refreshFailedAt = new Map<string, number>();
+const REFRESH_TRANSIENT_BACKOFF_MS = 60_000;
+const refreshBackoff = new Map<string, { until: number; reason?: string }>();
+
+function appendRefreshReason(quota: ProviderQuota, reason: string | undefined): ProviderQuota {
+  if (!reason) return quota;
+  const base = quota.error?.trim();
+  if (!base) return { ...quota, error: reason };
+  if (base.includes(reason)) return quota;
+  return { ...quota, error: `${base} (${reason})` };
+}
 
 export async function fetchWithRefresh(
   config: ProviderConfig,
@@ -84,8 +123,13 @@ export async function fetchWithRefresh(
 
   const p = (async (): Promise<ProviderQuota> => {
     try {
-      const resolved = resolveCredentials(config, opts);
+      const resolved = await resolveCredentialsAsync(config, opts);
       let quota = await fetcher.fetchQuota(resolved);
+
+      if (quota.status === "ok") {
+        refreshBackoff.delete(config.id);
+        return quota;
+      }
 
       if (quota.status === "auth_expired") {
         // An adapter that grounded this login until a given time (Claude after
@@ -93,15 +137,15 @@ export async function fetchWithRefresh(
         // is part of the asking. A new login is picked up by the credential
         // reader regardless and ends that ground.
         if (quota.retryAt && Date.now() < Date.parse(quota.retryAt)) return quota;
-        const lastFail = refreshFailedAt.get(config.id);
-        if (lastFail !== undefined && Date.now() - lastFail < REFRESH_FAIL_BACKOFF_MS) {
-          // Surface as-is; the provider shows its auth error without the
-          // token endpoint being hammered in between.
-          return quota;
+        const backoff = refreshBackoff.get(config.id);
+        if (backoff !== undefined && Date.now() < backoff.until) {
+          // Surface as-is (with the recorded refresh failure reason) without
+          // hammering the token endpoint in between.
+          return appendRefreshReason(quota, backoff.reason);
         }
         const refreshed = await refreshAndPersist(config.provider);
         if (refreshed) {
-          refreshFailedAt.delete(config.id);
+          refreshBackoff.delete(config.id);
           // Use the fresh access token directly — the credential file write
           // may have failed (concurrent CLI write, EACCES), but the in-memory
           // token is still valid for this retry. Its expiry travels with it,
@@ -116,7 +160,22 @@ export async function fetchWithRefresh(
           };
           quota = await fetcher.fetchQuota(resolved2);
         } else {
-          refreshFailedAt.set(config.id, Date.now());
+          const failure =
+            typeof lastRefreshFailure === "function"
+              ? lastRefreshFailure(config.provider)
+              : null;
+          const isTransient =
+            typeof isTransientRefreshFailure === "function"
+              ? isTransientRefreshFailure(failure)
+              : Boolean(failure && (failure.kind === "timeout" || failure.kind === "network"));
+          const backoffMs = isTransient
+            ? REFRESH_TRANSIENT_BACKOFF_MS
+            : REFRESH_FAIL_BACKOFF_MS;
+          refreshBackoff.set(config.id, {
+            until: Date.now() + backoffMs,
+            reason: failure?.message,
+          });
+          quota = appendRefreshReason(quota, failure?.message);
         }
       }
       return quota;

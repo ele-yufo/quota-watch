@@ -28,6 +28,7 @@
  */
 import type { ProviderAdapter } from './types.js';
 import type { ProviderConfig, ProviderQuota, QuotaWindow } from '../types.js';
+import { SUNO_PROACTIVE_REFRESH_WINDOW_MS } from '../auth/credential-source.js';
 import {
   httpStatusToQuotaStatus,
   quotaError,
@@ -270,7 +271,11 @@ export const sunoProvider: ProviderAdapter = {
     // with an expired access token for a day+, by which time the refresh
     // token itself has expired and renewal fails with invalid_grant.
     const expiresAtMs = Number(config.credentials.tokenExpiresAt);
-    if (Number.isFinite(expiresAtMs) && expiresAtMs > 0 && expiresAtMs <= Date.now() + 60_000) {
+    if (
+      Number.isFinite(expiresAtMs) &&
+      expiresAtMs > 0 &&
+      expiresAtMs <= Date.now() + SUNO_PROACTIVE_REFRESH_WINDOW_MS
+    ) {
       return quotaError('suno', config, 'auth_expired', 'Suno MCP access token expired');
     }
 

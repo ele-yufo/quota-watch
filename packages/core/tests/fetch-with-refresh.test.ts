@@ -5,10 +5,26 @@ import type { ProviderConfig, ProviderQuota } from '../src/types.js';
 // auth_expired envelope. Everything else — a wait, a plain error — must pass
 // through without a refresh attempt: quota-watch shares the login with the
 // official CLI, so a refresh is a write to something it does not own.
-const refreshMock = vi.hoisted(() => ({ refreshAndPersist: vi.fn() }));
-vi.mock('../src/auth/refresh.js', () => ({ refreshAndPersist: refreshMock.refreshAndPersist }));
+const refreshMock = vi.hoisted(() => ({
+  refreshAndPersist: vi.fn(),
+  lastRefreshFailure: vi.fn<() => { kind: string; status?: number; message: string; at: number } | null>(() => null),
+}));
+vi.mock('../src/auth/refresh.js', () => ({
+  refreshAndPersist: refreshMock.refreshAndPersist,
+  lastRefreshFailure: refreshMock.lastRefreshFailure,
+  isTransientRefreshFailure: (f: { kind: string; status?: number } | null | undefined) =>
+    Boolean(
+      f &&
+        (f.kind === 'timeout' ||
+          f.kind === 'network' ||
+          (f.kind === 'http' && (f.status ?? 0) >= 500)),
+    ),
+}));
 // never touch this machine's real credential stores from a test
-vi.mock('../src/auth/credential-source.js', () => ({ resolveCliTokens: () => null }));
+vi.mock('../src/auth/credential-source.js', () => ({
+  resolveCliTokens: () => null,
+  resolveCliTokensAsync: async () => null,
+}));
 
 const { fetchWithRefresh } = await import('../src/auth/token-manager.js');
 
@@ -37,6 +53,8 @@ function makeConfig(): ProviderConfig {
 describe('fetchWithRefresh — when a login gets refreshed', () => {
   beforeEach(() => {
     refreshMock.refreshAndPersist.mockReset();
+    refreshMock.lastRefreshFailure.mockReset();
+    refreshMock.lastRefreshFailure.mockReturnValue(null);
   });
 
   it('passes a throttle wait through untouched — no refresh', async () => {
@@ -179,6 +197,103 @@ describe('fetchWithRefresh — when a login gets refreshed', () => {
       vi.unstubAllGlobals();
       vi.useRealTimers();
       _resetCooldowns();
+    }
+  });
+
+  it('surfaces refresh failure reason on the failing poll and across the backoff window', async () => {
+    refreshMock.refreshAndPersist.mockResolvedValue(null);
+    refreshMock.lastRefreshFailure.mockReturnValue({
+      kind: 'http',
+      message: 'refresh HTTP 400: invalid_grant',
+      at: Date.now(),
+    });
+    const fetcher = {
+      fetchQuota: vi.fn(async () => envelope({ status: 'auth_expired', error: 'Suno MCP access token expired' })),
+    };
+    const config = { ...makeConfig(), id: 'suno-reason', provider: 'suno' };
+
+    const first = await fetchWithRefresh(config, fetcher);
+    const second = await fetchWithRefresh(config, fetcher);
+
+    expect(first.error).toBe('Suno MCP access token expired (refresh HTTP 400: invalid_grant)');
+    expect(second.error).toBe('Suno MCP access token expired (refresh HTTP 400: invalid_grant)');
+    expect(refreshMock.refreshAndPersist).toHaveBeenCalledOnce();
+  });
+
+  it('uses a shorter 60s backoff for transient timeout/network refresh failures', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const fetcher = {
+      fetchQuota: vi.fn(async (cfg: ProviderConfig) =>
+        cfg.credentials.token === 'login-1'
+          ? envelope({ status: 'ok' })
+          : envelope({ status: 'auth_expired', error: 'Suno MCP access token expired' }),
+      ),
+    };
+    const config = { ...makeConfig(), id: 'suno-timeout-backoff', provider: 'suno' };
+
+    try {
+      refreshMock.refreshAndPersist.mockResolvedValueOnce(null);
+      refreshMock.lastRefreshFailure.mockReturnValueOnce({
+        kind: 'timeout',
+        message: 'refresh timed out after 45000ms',
+        at: Date.now(),
+      });
+      const first = await fetchWithRefresh(config, fetcher);
+      expect(first.error).toContain('refresh timed out after 45000ms');
+
+      // 30s later: still inside transient 60s backoff
+      vi.setSystemTime(Date.now() + 30_000);
+      await fetchWithRefresh(config, fetcher);
+      expect(refreshMock.refreshAndPersist).toHaveBeenCalledTimes(1);
+
+      // 65s after initial failure: backoff elapsed, retry succeeds
+      vi.setSystemTime(Date.now() + 35_000);
+      refreshMock.refreshAndPersist.mockResolvedValueOnce({
+        accessToken: 'login-1',
+        refreshToken: 'rt-1',
+        expiresAt: Date.now() + 900_000,
+      });
+      const recovered = await fetchWithRefresh(config, fetcher);
+      expect(recovered.status).toBe('ok');
+      expect(refreshMock.refreshAndPersist).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('uses the 60s transient backoff on HTTP 503 from the token endpoint', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const fetcher = {
+      fetchQuota: vi.fn(async (cfg: ProviderConfig) =>
+        cfg.credentials.token === 'login-1'
+          ? envelope({ status: 'ok' })
+          : envelope({ status: 'auth_expired', error: 'Suno MCP access token expired' }),
+      ),
+    };
+    const config = { ...makeConfig(), id: 'suno-503-backoff', provider: 'suno' };
+
+    try {
+      refreshMock.refreshAndPersist.mockResolvedValueOnce(null);
+      refreshMock.lastRefreshFailure.mockReturnValueOnce({
+        kind: 'http',
+        status: 503,
+        message: 'refresh HTTP 503',
+        at: Date.now(),
+      });
+      const first = await fetchWithRefresh(config, fetcher);
+      expect(first.error).toContain('refresh HTTP 503');
+
+      vi.setSystemTime(Date.now() + 65_000);
+      refreshMock.refreshAndPersist.mockResolvedValueOnce({
+        accessToken: 'login-1',
+        refreshToken: 'rt-1',
+        expiresAt: Date.now() + 900_000,
+      });
+      const recovered = await fetchWithRefresh(config, fetcher);
+      expect(recovered.status).toBe('ok');
+      expect(refreshMock.refreshAndPersist).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
     }
   });
 });
