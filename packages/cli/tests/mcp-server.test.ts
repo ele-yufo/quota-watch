@@ -478,7 +478,12 @@ describe('quote_libtv', () => {
                       resolution: { default: '720p', enum: ['720p', '1080p', '4k'], originalField: 'resolution' },
                       duration: { default: 5, min: 4, max: 30, originalField: 'duration' },
                     },
-                    config: { settings: { text2video: ['resolution', 'duration'] } },
+                    config: {
+                      settings: {
+                        text2video: ['resolution', 'duration'],
+                        mixed2video: ['resolution', 'duration'],
+                      },
+                    },
                   }),
                 },
                 {
@@ -492,7 +497,12 @@ describe('quote_libtv', () => {
                       resolution: { default: '720P', enum: ['480P', '720P'], originalField: 'resolution' },
                       duration: { default: 5, min: 4, max: 15, originalField: 'duration' },
                     },
-                    config: { settings: { text2video: ['resolution', 'duration'] } },
+                    config: {
+                      settings: {
+                        text2video: ['resolution', 'duration'],
+                        mixed2video: ['resolution', 'duration'],
+                      },
+                    },
                   }),
                 },
               ],
@@ -715,6 +725,59 @@ describe('quote_libtv', () => {
     });
     expect(badRes.isError).toBe(true);
     expect(badRes.data.status).toBe('invalid_params');
+  });
+
+  it('forwards reference video URLs, image count, and audio duration to calculator and rejects non-http/empty ref_video_urls', async () => {
+    const fetchMock = mockLibtvFetch({ usable: 500 });
+    const { data, isError } = await callQuoteRaw<{
+      ok: boolean;
+      effectiveParams: {
+        modeType: string;
+        refVideoCount?: number;
+        refVideoDurationSec?: number;
+        refImageCount?: number;
+        refAudioDurationSec?: number;
+      };
+      warnings?: string[];
+    }>({
+      model: 'Seedance 2.6',
+      ref_video_urls: ['https://libtv-res.liblib.art/sample.mp4'],
+      ref_video_duration_sec: 10,
+      ref_image_count: 2,
+      ref_audio_duration_sec: 4,
+    });
+    expect(isError).toBe(false);
+    expect(data.ok).toBe(true);
+    expect(data.effectiveParams.modeType).toBe('mixed2video');
+    expect(data.effectiveParams.refVideoCount).toBe(1);
+    expect(data.effectiveParams.refVideoDurationSec).toBe(10);
+    expect(data.effectiveParams.refImageCount).toBe(2);
+    expect(data.effectiveParams.refAudioDurationSec).toBe(4);
+    expect(data.warnings).toBeUndefined();
+    const calcCall = fetchMock.mock.calls.find(([u]) => String(u).includes('/power/calculator'));
+    const body = JSON.parse(String((calcCall?.[1] as RequestInit | undefined)?.body ?? '{}')) as {
+      params?: { mixedList?: unknown[]; videoListV2?: unknown[]; audioListV2?: unknown[] };
+    };
+    expect(body.params?.mixedList).toHaveLength(4);
+    expect(body.params?.videoListV2).toEqual([
+      { url: 'https://libtv-res.liblib.art/sample.mp4', duration: 10 },
+    ]);
+    expect(body.params?.audioListV2).toEqual([
+      { url: 'https://example.invalid/ref.mp3', duration: 4 },
+    ]);
+
+    // Non-http schemes & empty arrays are rejected at MCP Zod schema validation
+    const fileUrlRes = await client!.callTool({
+      name: 'quote_libtv',
+      arguments: { type: 'video', ref_video_urls: ['file:///tmp/bad.mp4'] },
+    });
+    expect(fileUrlRes.isError).toBe(true);
+
+    const emptyUrlsRes = await client!.callTool({
+      name: 'quote_libtv',
+      arguments: { model: 'Seedance 2.6', ref_video_urls: [] },
+    });
+    expect(emptyUrlsRes.isError).toBe(true);
   });
 
   it('falls back to DB-stored LibTV credentials when CLI credentials file is absent', async () => {

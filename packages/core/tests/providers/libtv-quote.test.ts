@@ -382,14 +382,19 @@ describe('libtv-quote', () => {
     }
   });
 
-  it('switches to mixed2video and attaches videoListV2 when refVideoDurationSec is passed', async () => {
+  it('switches to mixed2video and attaches videoListV2 + mixedList for reference videos, URLs, images, and audio', async () => {
     mockEndpoints();
     const cat = await fetchLibtvCatalog(CREDS);
     if (!cat.ok) throw new Error('expected catalog');
     const sd26 = resolveLibtvModel(cat.data, 'star-video2.6');
     if (!sd26.ok) throw new Error('expected seedance');
 
-    const built = buildLibtvQuotePayload(sd26.data, { duration: 5, refVideoDurationSec: 8 });
+    const built = buildLibtvQuotePayload(sd26.data, {
+      duration: 5,
+      refVideoDurationSec: 8,
+      refImageCount: 2,
+      refAudioDurationSec: 6,
+    });
     expect(built.ok).toBe(true);
     if (!built.ok) return;
     const p = built.data.payload.params as Record<string, unknown>;
@@ -398,7 +403,152 @@ describe('libtv-quote', () => {
     expect((p.extendInfo as Record<string, unknown>).videoListV2).toEqual([
       { url: 'https://example.invalid/ref.mp4', duration: 8 },
     ]);
+    expect(p.imageList).toEqual([
+      'https://example.invalid/ref.jpg',
+      'https://example.invalid/ref-2.jpg',
+    ]);
+    expect(p.audioListV2).toEqual([{ url: 'https://example.invalid/ref.mp3', duration: 6 }]);
+    expect(p.mixedList).toEqual([
+      { type: 'image', url: 'https://example.invalid/ref.jpg' },
+      { type: 'image', url: 'https://example.invalid/ref-2.jpg' },
+      { type: 'video', url: 'https://example.invalid/ref.mp4', duration: 8 },
+      { type: 'audio', url: 'https://example.invalid/ref.mp3', duration: 6 },
+    ]);
     expect(built.data.effectiveParams.refVideoDurationSec).toBe(8);
+    expect(built.data.effectiveParams.refVideoCount).toBe(1);
+    expect(built.data.effectiveParams.refImageCount).toBe(2);
+    expect(built.data.effectiveParams.refAudioDurationSec).toBe(6);
+
+    // Real uploaded refVideoUrls spread duration cleanly and reject non-http URLs
+    const realUrlBuilt = buildLibtvQuotePayload(sd26.data, {
+      refVideoUrls: ['https://libtv-res.liblib.art/a.mp4', 'https://libtv-res.liblib.art/b.mp4'],
+      refVideoDurationSec: 10,
+    });
+    expect(realUrlBuilt.ok).toBe(true);
+    if (realUrlBuilt.ok) {
+      const rp = realUrlBuilt.data.payload.params as Record<string, unknown>;
+      expect(rp.videoListV2).toEqual([
+        { url: 'https://libtv-res.liblib.art/a.mp4', duration: 5 },
+        { url: 'https://libtv-res.liblib.art/b.mp4', duration: 5 },
+      ]);
+      expect(realUrlBuilt.data.effectiveParams.refVideoCount).toBe(2);
+    }
+
+    expect(
+      buildLibtvQuotePayload(sd26.data, { refVideoUrls: ['file:///tmp/bad.mp4'] }),
+    ).toMatchObject({ ok: false, status: 'invalid_params' });
+    expect(
+      buildLibtvQuotePayload(sd26.data, { refVideoUrls: [] }),
+    ).toMatchObject({ ok: false, status: 'invalid_params' });
+    expect(
+      buildLibtvQuotePayload(sd26.data, { refVideoUrls: ['https://'] }),
+    ).toMatchObject({ ok: false, status: 'invalid_params' });
+    expect(
+      buildLibtvQuotePayload(sd26.data, { refVideoUrls: ['http://bad url'] }),
+    ).toMatchObject({ ok: false, status: 'invalid_params' });
+    expect(
+      buildLibtvQuotePayload(sd26.data, {
+        refVideoUrls: Array.from({ length: 21 }, (_, i) => `https://example.com/${i}.mp4`),
+      }),
+    ).toMatchObject({ ok: false, status: 'invalid_params' });
+
+    // refVideoUrls without refVideoDurationSec omits duration and emits a warning
+    const urlOnly = buildLibtvQuotePayload(sd26.data, {
+      refVideoUrls: ['https://libtv-res.liblib.art/a.mp4'],
+    });
+    expect(urlOnly.ok).toBe(true);
+    if (urlOnly.ok) {
+      expect((urlOnly.data.payload.params as Record<string, unknown>).videoListV2).toEqual([
+        { url: 'https://libtv-res.liblib.art/a.mp4' },
+      ]);
+      expect(urlOnly.data.effectiveParams.refVideoDurationSec).toBeUndefined();
+      expect(urlOnly.data.warnings.some((w) => w.includes('ref_video_duration_sec'))).toBe(true);
+    }
+
+    // Multi-URL duration split never overshoots input total (e.g. 7 / 6)
+    const split7by6 = buildLibtvQuotePayload(sd26.data, {
+      refVideoUrls: Array.from({ length: 6 }, (_, i) => `https://example.com/v${i}.mp4`),
+      refVideoDurationSec: 7,
+    });
+    expect(split7by6.ok).toBe(true);
+    if (split7by6.ok) {
+      const v2 = (split7by6.data.payload.params as { videoListV2: Array<{ duration: number }> })
+        .videoListV2;
+      const sum = v2.reduce((a, x) => a + x.duration, 0);
+      expect(sum).toBeLessThanOrEqual(7.0000000001);
+      expect(split7by6.data.effectiveParams.refVideoDurationSec).toBe(7);
+    }
+
+    // Image-only ref auto-selects singleImage2video (1), frames2video (2), mixed2video (3+)
+    const oneImg = buildLibtvQuotePayload(sd26.data, { refImageCount: 1 });
+    expect(oneImg.ok && oneImg.data.effectiveParams.modeType).toBe('singleImage2video');
+    const twoImgs = buildLibtvQuotePayload(sd26.data, { refImageCount: 2 });
+    expect(twoImgs.ok && twoImgs.data.effectiveParams.modeType).toBe('frames2video');
+    const threeImgs = buildLibtvQuotePayload(sd26.data, { refImageCount: 3 });
+    expect(threeImgs.ok && threeImgs.data.effectiveParams.modeType).toBe('mixed2video');
+
+    // refImageCount + refAudioDurationSec picks mixed2video over audio2video when both exist
+    const sdWithAudio = {
+      ...sd26.data,
+      schema: {
+        ...sd26.data.schema,
+        config: {
+          ...sd26.data.schema.config,
+          settings: {
+            ...(sd26.data.schema.config.settings as Record<string, unknown>),
+            audio2video: ['ratio', 'resolution', 'duration'],
+          },
+        },
+      },
+    };
+    const imgAndAudio = buildLibtvQuotePayload(sdWithAudio, {
+      refImageCount: 2,
+      refAudioDurationSec: 6,
+    });
+    expect(imgAndAudio.ok && imgAndAudio.data.effectiveParams.modeType).toBe('mixed2video');
+    const soloAudio = buildLibtvQuotePayload(sdWithAudio, { refAudioDurationSec: 6 });
+    expect(soloAudio.ok && soloAudio.data.effectiveParams.modeType).toBe('audio2video');
+
+    // refImageCount / refAudioDurationSec bounds & fallback warnings on text2video-only model
+    expect(buildLibtvQuotePayload(sd26.data, { refImageCount: 0 })).toMatchObject({
+      ok: false,
+      status: 'invalid_params',
+    });
+    expect(buildLibtvQuotePayload(sd26.data, { refImageCount: 51 })).toMatchObject({
+      ok: false,
+      status: 'invalid_params',
+    });
+    expect(buildLibtvQuotePayload(sd26.data, { refAudioDurationSec: 0 })).toMatchObject({
+      ok: false,
+      status: 'invalid_params',
+    });
+
+    const m2 = resolveLibtvModel(cat.data, 'magi-2');
+    if (m2.ok) {
+      const noImgMode = buildLibtvQuotePayload(m2.data, { refImageCount: 1 });
+      expect(noImgMode.ok).toBe(true);
+      if (noImgMode.ok) {
+        expect(noImgMode.data.warnings[0]).toContain('reference-image mode');
+      }
+      const noAudioMode = buildLibtvQuotePayload(m2.data, { refAudioDurationSec: 5 });
+      expect(noAudioMode.ok).toBe(true);
+      if (noAudioMode.ok) {
+        expect(noAudioMode.data.warnings[0]).toContain('reference-audio mode');
+      }
+    }
+
+    // extraParams.extendInfo merges with existing videoListV2 instead of wiping it
+    const mergedExtend = buildLibtvQuotePayload(sd26.data, {
+      refVideoDurationSec: 5,
+      extraParams: { extendInfo: { customKey: 'ok' } },
+    });
+    expect(mergedExtend.ok).toBe(true);
+    if (mergedExtend.ok) {
+      const ext = (mergedExtend.data.payload.params as { extendInfo: Record<string, unknown> })
+        .extendInfo;
+      expect(ext.customKey).toBe('ok');
+      expect(ext.videoListV2).toEqual([{ url: 'https://example.invalid/ref.mp4', duration: 5 }]);
+    }
   });
 
   it('converts seconds to milliseconds for music_length_ms audio models and sanitizes extraParams', async () => {
@@ -768,11 +918,34 @@ describe('libtv-quote', () => {
     expect(partial401).toMatchObject({ ok: false, status: 'auth_expired' });
   });
 
-  it('handles calculator HTTP and envelope error cases cleanly', async () => {
-    // Envelope code != 0
-    mockEndpoints(() => ({ code: 10003, msg: 'bad param', data: null }));
+  it('handles calculator HTTP and envelope error cases cleanly (including extra_msg)', async () => {
+    // Envelope code != 0 surfaces extra_msg, deduplicates identical msg, and handles empty msg
+    mockEndpoints(() => ({
+      code: 10003,
+      msg: '请求参数无效',
+      extra_msg: 'magi-2.5: videoListV2 与 mixedList 的素材数量不一致',
+      data: null,
+    }));
     const badCode = await quoteLibtvSingleModel(CREDS, 'star-video2.6');
     expect(badCode).toMatchObject({ ok: false, status: 'error' });
+    if (!badCode.ok) {
+      expect(badCode.error).toContain('请求参数无效');
+      expect(badCode.error).toContain('mixedList');
+    }
+
+    mockEndpoints(() => ({ code: 10003, msg: '', extra_msg: 'only extra', data: null }));
+    const extraOnly = await quoteLibtvSingleModel(CREDS, 'star-video2.6');
+    expect(extraOnly.ok).toBe(false);
+    if (!extraOnly.ok) {
+      expect(extraOnly.error).toBe('LibTV calculator error 10003: only extra');
+    }
+
+    mockEndpoints(() => ({ code: 10003, msg: 'same', extra_msg: 'same', data: null }));
+    const dedupMsg = await quoteLibtvSingleModel(CREDS, 'star-video2.6');
+    expect(dedupMsg.ok).toBe(false);
+    if (!dedupMsg.ok) {
+      expect(dedupMsg.error).toBe('LibTV calculator error 10003: same');
+    }
 
     // Negative power
     mockEndpoints(() => ({ code: 0, msg: '', data: { power: -5 } }));

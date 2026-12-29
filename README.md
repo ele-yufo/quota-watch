@@ -80,7 +80,7 @@ For agent harnesses, `quota-watch mcp` serves three MCP tools over stdio:
 |---|---|
 | `get_quota_overview` | All channels (or one filtered by `provider`): windows, remaining %, resets, burn predictions, last-poll freshness |
 | `recommend_channel` | Headroom-ranked channel list for dispatching a task (staleness- and error-aware). Non-dispatch channels such as LibTV (media credits) and Google Colab (compute units) are listed but never ranked — their quota doesn't buy model dispatch. A channel waiting out upstream rate limits is still ranked on its last reading while that is under 2h old — the reason says so |
-| `quote_libtv` | Real-time LibTV credit quote and live balance check (video/image/audio/text). Calls LibTV's canvas pricing calculator for exact per-parameter credits, original price, live discount ratio, and affordability (`maxRunsWithBalance`); omit `model` (or pass `models`/`query`) to compare models side-by-side |
+| `quote_libtv` | Real-time LibTV credit quote and live balance check (video/image/audio/text). Calls LibTV's canvas pricing calculator for exact per-parameter credits (including reference video/image/audio inputs & per-mode discounts), original price, live discount ratio, and affordability (`maxRunsWithBalance`); omit `model` (or pass `models`/`query`) to compare models side-by-side |
 
 Register it with your harness, e.g. Claude Code:
 

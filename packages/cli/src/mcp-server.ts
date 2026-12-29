@@ -458,7 +458,25 @@ export function createMcpServer(
           .number()
           .positive()
           .optional()
-          .describe('Reference video total duration in seconds — switches to a reference-video mode and reflects models that bill ref-video seconds and per-mode discounts'),
+          .describe('Total reference video duration in seconds — switches to a reference-video mode (e.g. mixed2video) and reflects models that bill ref-video seconds and per-mode discounts'),
+        ref_video_urls: z
+          .array(z.url({ protocol: /^https?$/ }))
+          .min(1)
+          .max(20)
+          .optional()
+          .describe('Real uploaded http(s) reference video URL(s) (e.g. from `libtv upload`). Required for models whose backend probes actual video duration (such as Lib Video M2 / lib-inspire-video2). Pass `ref_video_duration_sec` alongside it so non-probing models also include ref-video seconds.'),
+        ref_image_count: z
+          .number()
+          .int()
+          .min(1)
+          .max(50)
+          .optional()
+          .describe('Number of reference images (switches to singleImage2video/frames2video/image2video/image2image unless mode_type, ref video, or ref audio is set)'),
+        ref_audio_duration_sec: z
+          .number()
+          .positive()
+          .optional()
+          .describe('Total reference audio duration in seconds (for audio2video / mixed2video)'),
         prompt_chars: z
           .number()
           .int()
@@ -508,6 +526,11 @@ export function createMcpServer(
         ...(args.count !== undefined ? { count: args.count } : {}),
         ...(args.ref_video_duration_sec !== undefined
           ? { refVideoDurationSec: args.ref_video_duration_sec }
+          : {}),
+        ...(args.ref_video_urls !== undefined ? { refVideoUrls: args.ref_video_urls } : {}),
+        ...(args.ref_image_count !== undefined ? { refImageCount: args.ref_image_count } : {}),
+        ...(args.ref_audio_duration_sec !== undefined
+          ? { refAudioDurationSec: args.ref_audio_duration_sec }
           : {}),
         ...(args.prompt_chars !== undefined ? { promptChars: args.prompt_chars } : {}),
         ...(args.extra_params !== undefined ? { extraParams: args.extra_params } : {}),

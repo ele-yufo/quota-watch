@@ -30,6 +30,8 @@ const COMPARE_CONCURRENCY = 8;
 const MAX_PRICE_SORT_POOL = 60;
 const MAX_PROMPT_CHARS = 20_000;
 const SYNTHETIC_REF_VIDEO_URL = 'https://example.invalid/ref.mp4';
+const SYNTHETIC_REF_IMAGE_URL = 'https://example.invalid/ref.jpg';
+const SYNTHETIC_REF_AUDIO_URL = 'https://example.invalid/ref.mp3';
 
 const VALID_TYPES = ['video', 'image', 'audio', 'text'] as const;
 export type LibtvModality = (typeof VALID_TYPES)[number];
@@ -53,6 +55,7 @@ export interface LibtvCredentials {
 interface Envelope<T> {
   code?: unknown;
   msg?: unknown;
+  extra_msg?: unknown;
   data?: T;
 }
 
@@ -134,6 +137,9 @@ export interface LibtvQuoteParamsInput {
   ratio?: string;
   count?: number;
   refVideoDurationSec?: number;
+  refVideoUrls?: string[];
+  refImageCount?: number;
+  refAudioDurationSec?: number;
   promptChars?: number;
   extraParams?: Record<string, unknown>;
 }
@@ -154,6 +160,9 @@ export interface LibtvEffectiveParams {
   ratio?: string;
   count: number;
   refVideoDurationSec?: number;
+  refVideoCount?: number;
+  refImageCount?: number;
+  refAudioDurationSec?: number;
   promptChars?: number;
 }
 
@@ -779,6 +788,13 @@ export function buildLibtvQuotePayload(
   const supportedOptions = extractSupportedOptions(schema, type);
   const warnings: string[] = [];
 
+  const hasRefVideo =
+    (input.refVideoDurationSec !== undefined && input.refVideoDurationSec > 0) ||
+    (input.refVideoUrls !== undefined && input.refVideoUrls.length > 0);
+  const hasRefAudio =
+    input.refAudioDurationSec !== undefined && input.refAudioDurationSec > 0;
+  const hasRefImage = input.refImageCount !== undefined && input.refImageCount > 0;
+
   // 1. Resolve modeType
   let modeType: string | null = null;
   if (input.modeType !== undefined) {
@@ -799,7 +815,7 @@ export function buildLibtvQuotePayload(
     } else {
       modeType = wanted;
     }
-  } else if (input.refVideoDurationSec && input.refVideoDurationSec > 0) {
+  } else if (hasRefVideo) {
     const refMode = REF_VIDEO_MODES.find((m) => supportedOptions.modes.includes(m));
     if (refMode) {
       modeType = refMode;
@@ -807,6 +823,39 @@ export function buildLibtvQuotePayload(
       modeType = resolveDefaultMode(type, cfgSettings, supportedOptions.modes);
       warnings.push(
         `Model "${model.modelName}" does not declare a reference-video mode; quoting with mode "${modeType}"`,
+      );
+    }
+  } else if (hasRefAudio) {
+    const audioPref = hasRefImage
+      ? ['mixed2video', 'audio2video', 'audio2audio']
+      : type === 'audio'
+        ? ['audio2audio', 'mixed2video', 'audio2video']
+        : ['audio2video', 'mixed2video', 'audio2audio'];
+    const audioMode = audioPref.find((m) => supportedOptions.modes.includes(m));
+    if (audioMode) {
+      modeType = audioMode;
+    } else {
+      modeType = resolveDefaultMode(type, cfgSettings, supportedOptions.modes);
+      warnings.push(
+        `Model "${model.modelName}" does not declare a reference-audio mode; quoting with mode "${modeType}"`,
+      );
+    }
+  } else if (hasRefImage) {
+    const imgPref =
+      type === 'image'
+        ? ['image2image']
+        : input.refImageCount === 1
+          ? ['singleImage2video', 'image2video', 'mixed2video', 'frames2video']
+          : input.refImageCount === 2
+            ? ['frames2video', 'image2video', 'mixed2video', 'singleImage2video']
+            : ['image2video', 'mixed2video', 'frames2video', 'singleImage2video'];
+    const imgMode = imgPref.find((m) => supportedOptions.modes.includes(m));
+    if (imgMode) {
+      modeType = imgMode;
+    } else {
+      modeType = resolveDefaultMode(type, cfgSettings, supportedOptions.modes);
+      warnings.push(
+        `Model "${model.modelName}" does not declare a reference-image mode; quoting with mode "${modeType}"`,
       );
     }
   } else {
@@ -1003,6 +1052,27 @@ export function buildLibtvQuotePayload(
     params[ratioPropInfo.origField] = match.value;
   }
 
+  const mixedList: Array<Record<string, unknown>> = [];
+
+  if (input.refImageCount !== undefined) {
+    if (!Number.isInteger(input.refImageCount) || input.refImageCount < 1 || input.refImageCount > 50) {
+      return {
+        ok: false,
+        status: 'invalid_params',
+        error: '`ref_image_count` must be an integer between 1 and 50',
+      };
+    }
+    const imgUrls = Array.from({ length: input.refImageCount }, (_, i) =>
+      i === 0 ? SYNTHETIC_REF_IMAGE_URL : `https://example.invalid/ref-${i + 1}.jpg`,
+    );
+    const imgV2 = imgUrls.map((url) => ({ url }));
+    params.imageList = imgUrls;
+    params.imageListV2 = imgV2;
+    const prevExtend = isRecord(params.extendInfo) ? params.extendInfo : {};
+    params.extendInfo = { ...prevExtend, imageListV2: imgV2 };
+    for (const url of imgUrls) mixedList.push({ type: 'image', url });
+  }
+
   if (input.refVideoDurationSec !== undefined) {
     if (!Number.isFinite(input.refVideoDurationSec) || input.refVideoDurationSec <= 0) {
       return {
@@ -1011,17 +1081,114 @@ export function buildLibtvQuotePayload(
         error: '`ref_video_duration_sec` must be a positive number',
       };
     }
-    const refList = [{ url: SYNTHETIC_REF_VIDEO_URL, duration: input.refVideoDurationSec }];
-    params.videoList = [SYNTHETIC_REF_VIDEO_URL];
+  }
+
+  if (input.refVideoUrls !== undefined) {
+    if (input.refVideoUrls.length === 0) {
+      return {
+        ok: false,
+        status: 'invalid_params',
+        error: '`ref_video_urls` must not be empty',
+      };
+    }
+    if (input.refVideoUrls.length > 20) {
+      return {
+        ok: false,
+        status: 'invalid_params',
+        error: '`ref_video_urls` supports at most 20 URLs',
+      };
+    }
+    for (const rawUrl of input.refVideoUrls) {
+      const trimmed = rawUrl.trim();
+      let parsed: URL;
+      try {
+        parsed = new URL(trimmed);
+      } catch {
+        return {
+          ok: false,
+          status: 'invalid_params',
+          error: `Invalid reference video URL "${rawUrl}" — must be a valid http(s) URL`,
+        };
+      }
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        return {
+          ok: false,
+          status: 'invalid_params',
+          error: `Invalid reference video URL "${rawUrl}" — must use http:// or https://`,
+        };
+      }
+    }
+  }
+
+  const normalizedRefVideoUrls = (input.refVideoUrls ?? []).map((u) => u.trim());
+  if (normalizedRefVideoUrls.length > 0 || input.refVideoDurationSec !== undefined) {
+    const urls =
+      normalizedRefVideoUrls.length > 0 ? normalizedRefVideoUrls : [SYNTHETIC_REF_VIDEO_URL];
+    if (normalizedRefVideoUrls.length > 0 && input.refVideoDurationSec === undefined) {
+      warnings.push(
+        'ref_video_duration_sec not provided; models that bill declared video duration (e.g. Seedance / Wan / HappyWan / Kling) may omit reference-video seconds unless ref_video_duration_sec is also set',
+      );
+    }
+    // Distribute total duration across URLs without IEEE-754 sum overshoot
+    // (e.g. 7 / 6 summed 6 times > 7, which could add +1s under ceil billing).
+    const durations: Array<number | undefined> = urls.map(() => undefined);
+    if (input.refVideoDurationSec !== undefined) {
+      if (urls.length === 1) {
+        durations[0] = input.refVideoDurationSec;
+      } else {
+        const each = Math.floor((input.refVideoDurationSec / urls.length) * 1000) / 1000;
+        let allocated = 0;
+        for (let i = 0; i < urls.length - 1; i++) {
+          durations[i] = each;
+          allocated += each;
+        }
+        durations[urls.length - 1] = Math.round((input.refVideoDurationSec - allocated) * 1000) / 1000;
+      }
+    }
+    const refList = urls.map((url, idx) =>
+      durations[idx] !== undefined ? { url, duration: durations[idx] } : { url },
+    );
+    params.videoList = urls;
     params.videoListV2 = refList;
     const prevExtend = isRecord(params.extendInfo) ? params.extendInfo : {};
     params.extendInfo = { ...prevExtend, videoListV2: refList };
+    for (const item of refList) mixedList.push({ type: 'video', ...item });
+  }
+
+  if (input.refAudioDurationSec !== undefined) {
+    if (!Number.isFinite(input.refAudioDurationSec) || input.refAudioDurationSec <= 0) {
+      return {
+        ok: false,
+        status: 'invalid_params',
+        error: '`ref_audio_duration_sec` must be a positive number',
+      };
+    }
+    const refAudio = [{ url: SYNTHETIC_REF_AUDIO_URL, duration: input.refAudioDurationSec }];
+    params.audioList = [SYNTHETIC_REF_AUDIO_URL];
+    params.audioListV2 = refAudio;
+    const prevExtend = isRecord(params.extendInfo) ? params.extendInfo : {};
+    params.extendInfo = { ...prevExtend, audioListV2: refAudio };
+    mixedList.push({ type: 'audio', url: SYNTHETIC_REF_AUDIO_URL, duration: input.refAudioDurationSec });
+  }
+
+  // Models like MAGI-2 / MAGI-2.5 validate that `mixedList` matches
+  // `videoListV2` / `imageList` / `audioList` counts in mixed2video mode.
+  if (mixedList.length > 0) {
+    params.mixedList = mixedList;
   }
 
   if (input.extraParams) {
     for (const [k, v] of Object.entries(input.extraParams)) {
       if (FORBIDDEN_EXTRA_KEYS.has(k)) continue;
-      params[k] = v;
+      if (k === 'extendInfo' && isRecord(v) && isRecord(params.extendInfo)) {
+        const merged: Record<string, unknown> = { ...params.extendInfo };
+        for (const [ek, ev] of Object.entries(v)) {
+          if (!FORBIDDEN_EXTRA_KEYS.has(ek)) merged[ek] = ev;
+        }
+        params.extendInfo = merged;
+      } else {
+        params[k] = v;
+      }
     }
   }
 
@@ -1047,6 +1214,30 @@ export function buildLibtvQuotePayload(
         ? rawDur
         : undefined;
 
+  const wireVideoV2 = Array.isArray(params.videoListV2) ? params.videoListV2 : [];
+  const wireVideoList = Array.isArray(params.videoList) ? params.videoList : [];
+  const effectiveRefVideoCount = Math.max(wireVideoV2.length, wireVideoList.length);
+  const wireVideoDurs = wireVideoV2
+    .map((item) => (isRecord(item) ? finiteNumber(item.duration) : null))
+    .filter((d): d is number => d !== null && d > 0);
+  const effectiveRefVideoDur =
+    wireVideoDurs.length > 0
+      ? Math.round(wireVideoDurs.reduce((a, b) => a + b, 0) * 1000) / 1000
+      : undefined;
+
+  const wireImageList = Array.isArray(params.imageList) ? params.imageList : [];
+  const wireImageV2 = Array.isArray(params.imageListV2) ? params.imageListV2 : [];
+  const effectiveRefImageCount = Math.max(wireImageList.length, wireImageV2.length);
+
+  const wireAudioV2 = Array.isArray(params.audioListV2) ? params.audioListV2 : [];
+  const wireAudioDurs = wireAudioV2
+    .map((item) => (isRecord(item) ? finiteNumber(item.duration) : null))
+    .filter((d): d is number => d !== null && d > 0);
+  const effectiveRefAudioDur =
+    wireAudioDurs.length > 0
+      ? Math.round(wireAudioDurs.reduce((a, b) => a + b, 0) * 1000) / 1000
+      : undefined;
+
   const effectiveParams: LibtvEffectiveParams = {
     modeType: effectiveMode,
     count: effectiveCount,
@@ -1061,9 +1252,10 @@ export function buildLibtvQuotePayload(
       ? { enableSound: params[soundInfo.origField] as string | boolean | number }
       : {}),
     ...(typeof params[ratioField] === 'string' ? { ratio: params[ratioField] as string } : {}),
-    ...(input.refVideoDurationSec !== undefined
-      ? { refVideoDurationSec: input.refVideoDurationSec }
-      : {}),
+    ...(effectiveRefVideoDur !== undefined ? { refVideoDurationSec: effectiveRefVideoDur } : {}),
+    ...(effectiveRefVideoCount > 0 ? { refVideoCount: effectiveRefVideoCount } : {}),
+    ...(effectiveRefImageCount > 0 ? { refImageCount: effectiveRefImageCount } : {}),
+    ...(effectiveRefAudioDur !== undefined ? { refAudioDurationSec: effectiveRefAudioDur } : {}),
     ...(promptChars !== undefined ? { promptChars: prompt.length } : {}),
   };
 
@@ -1116,10 +1308,16 @@ export async function callLibtvPowerCalculator(
     };
   }
   if (body.code !== 0) {
+    const rawMsg = nonEmptyString(body.msg);
+    const extraMsg = nonEmptyString(body.extra_msg);
+    const detail =
+      rawMsg && extraMsg && extraMsg !== rawMsg
+        ? `${rawMsg} (${extraMsg})`
+        : (rawMsg ?? extraMsg ?? 'unknown error');
     return {
       ok: false,
       status: 'error',
-      error: `LibTV calculator error ${String(body.code)}: ${nonEmptyString(body.msg) ?? 'unknown error'}`,
+      error: `LibTV calculator error ${String(body.code)}: ${detail}`,
     };
   }
   const power = finiteNumber(body.data?.power);
