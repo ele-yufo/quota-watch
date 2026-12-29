@@ -1,12 +1,12 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { QuotaDB } from '@quota-watch/core';
+import { QuotaDB, clearLibtvCatalogCache } from '@quota-watch/core';
 import type { HiddenWindows, ProviderConfig, UsageSnapshot } from '@quota-watch/core';
-import { createMcpServer } from '../src/mcp-server.js';
+import { createMcpServer, type CreateMcpServerOptions } from '../src/mcp-server.js';
 
 // ── recommend_channel ───────────────────────────────────────────────────
 
@@ -373,5 +373,380 @@ describe('recommend_channel', () => {
     const kimi = ranking.find((r) => r.providerId === 'kimi-main')!;
     expect(kimi.score).toBeNull();
     expect(kimi.reasons).toEqual(['last poll failed: HTTP 500']);
+  });
+
+  it('get_quota_overview supports optional provider filter (type, id prefix, displayName)', async () => {
+    addProvider('libtv-main', 'libtv', [{ name: 'balance (credits)', kind: 'balance', used: 0 }]);
+    addProvider('kimi-main', 'kimi', [{ name: 'session (5h)', kind: 'session', used: 10 }]);
+
+    const byType = await client.callTool({ name: 'get_quota_overview', arguments: { provider: 'libtv' } });
+    const filteredType = JSON.parse(
+      (byType.content as Array<{ type: string; text: string }>).find((c) => c.type === 'text')!.text,
+    ) as Array<{ providerId: string }>;
+    expect(filteredType.map((p) => p.providerId)).toEqual(['libtv-main']);
+
+    const byDisplayCase = await client.callTool({ name: 'get_quota_overview', arguments: { provider: 'KIMI-M' } });
+    const filteredPrefix = JSON.parse(
+      (byDisplayCase.content as Array<{ type: string; text: string }>).find((c) => c.type === 'text')!.text,
+    ) as Array<{ providerId: string }>;
+    expect(filteredPrefix.map((p) => p.providerId)).toEqual(['kimi-main']);
+  });
+});
+
+// ── quote_libtv ─────────────────────────────────────────────────────────
+
+describe('quote_libtv', () => {
+  let dir: string;
+  let db: QuotaDB;
+  let client: Client | undefined;
+  let server: ReturnType<typeof createMcpServer> | undefined;
+
+  async function mount(opts?: CreateMcpServerOptions) {
+    if (client) {
+      await client.close();
+      client = undefined;
+    }
+    if (server) {
+      await server.close();
+      server = undefined;
+    }
+    server = createMcpServer(db, undefined, opts);
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    client = new Client({ name: 'test', version: '1.0.0' });
+    await client.connect(clientTransport);
+  }
+
+  async function callQuoteRaw<T>(args: Record<string, unknown>): Promise<{ data: T; isError: boolean }> {
+    const res = await client!.callTool({ name: 'quote_libtv', arguments: args });
+    const text = (res.content as Array<{ type: string; text: string }>).find((c) => c.type === 'text')!.text;
+    return { data: JSON.parse(text) as T, isError: Boolean(res.isError) };
+  }
+
+  async function callQuote<T>(args: Record<string, unknown>): Promise<T> {
+    return (await callQuoteRaw<T>(args)).data;
+  }
+
+  function seedLibtvCachedBalance(usable = 29) {
+    const now = new Date().toISOString();
+    db.upsertProvider({
+      id: 'libtv-main',
+      provider: 'libtv',
+      displayName: 'LibTV',
+      credentials: {},
+      enabled: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    db.insertSnapshot(
+      {
+        timestamp: now,
+        provider: 'libtv',
+        account: 'libtv-main',
+        windowName: 'balance (credits)',
+        windowKind: 'balance',
+        used: 0,
+        total: usable,
+        unit: 'credits',
+        resetAt: null,
+      },
+      'libtv-main',
+    );
+    db.recordPoll('libtv-main', 'ok', undefined, '至尊版VIP');
+  }
+
+  function mockLibtvFetch(opts: { liveBalanceOk?: boolean; usable?: number } = {}) {
+    const usable = opts.usable ?? 29;
+    const liveOk = opts.liveBalanceOk ?? true;
+    const fetchMock = vi.fn(async (input: string | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === 'https://api.liblib.tv/api/tool_spec/list') {
+        return new Response(
+          JSON.stringify({
+            code: 0,
+            msg: '',
+            data: {
+              tools: [
+                {
+                  type: 'video',
+                  toolKey: 'star-video2.6',
+                  metadata: JSON.stringify({
+                    modelKey: 'star-video2.6',
+                    modelName: 'Seedance 2.6',
+                    modelVendor: 'star-video2.6',
+                    properties: {
+                      resolution: { default: '720p', enum: ['720p', '1080p', '4k'], originalField: 'resolution' },
+                      duration: { default: 5, min: 4, max: 30, originalField: 'duration' },
+                    },
+                    config: { settings: { text2video: ['resolution', 'duration'] } },
+                  }),
+                },
+                {
+                  type: 'video',
+                  toolKey: 'wanx3.0',
+                  metadata: JSON.stringify({
+                    modelKey: 'wanx3.0',
+                    modelName: 'Wan 3.0',
+                    modelVendor: 'Wan',
+                    properties: {
+                      resolution: { default: '720P', enum: ['480P', '720P'], originalField: 'resolution' },
+                      duration: { default: 5, min: 4, max: 15, originalField: 'duration' },
+                    },
+                    config: { settings: { text2video: ['resolution', 'duration'] } },
+                  }),
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/landing-activities/getById?id=182')) {
+        return new Response(
+          JSON.stringify({
+            code: 0,
+            msg: null,
+            data: {
+              linkUrl: JSON.stringify({
+                video: [
+                  { modelKey: 'star-video2.6', modelName: 'Seedance 2.6', platform: ['web'], vip: true },
+                  { modelKey: 'wanx3.0', modelName: 'Wan 3.0', platform: ['web'], vip: false },
+                ],
+              }),
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url === 'https://api.liblib.tv/api/task/generation/power/calculator') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { model?: string; params?: { resolution?: string } };
+        const power = body.model === 'wanx3.0' ? 40 : body.params?.resolution === '4k' ? 1040 : 260;
+        const originalPrice = body.model === 'wanx3.0' ? 50 : power;
+        return new Response(
+          JSON.stringify({
+            code: 0,
+            msg: '',
+            data: { power, originalPrice, discountRatio: power / originalPrice },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url === 'https://api2.liblib.art/api/www/member/memberPower/list') {
+        if (!liveOk) return new Response('upstream down', { status: 502 });
+        return new Response(
+          JSON.stringify({
+            code: 0,
+            msg: '',
+            data: {
+              list: [
+                {
+                  packageName: '至尊版VIP',
+                  currentPower: { total: 92000, balance: 9, nextResetTime: 1800115200 },
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url === 'https://api2.liblib.art/api/www/member/account') {
+        if (!liveOk) return new Response('upstream down', { status: 502 });
+        return new Response(
+          JSON.stringify({
+            code: 0,
+            msg: '',
+            data: {
+              accountLevelName: '至尊版VIP',
+              attr: { usablePower: usable, totalPower: 159320, freeUsablePower: Math.max(0, usable - 9), rechargeUsablePower: 0 },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    return fetchMock;
+  }
+
+  beforeEach(async () => {
+    clearLibtvCatalogCache();
+    dir = mkdtempSync(join(tmpdir(), 'quota-watch-mcp-libtv-'));
+    db = new QuotaDB(join(dir, 'data.db'));
+    await mount({ resolveLibtvCredentials: () => ({ token: 'tok-test', webid: 'wid-test' }) });
+  });
+
+  afterEach(async () => {
+    vi.unstubAllGlobals();
+    if (client) {
+      await client.close();
+      client = undefined;
+    }
+    if (server) {
+      await server.close();
+      server = undefined;
+    }
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('returns isError=true and not_configured when LibTV credentials are missing', async () => {
+    await mount({ resolveLibtvCredentials: () => null });
+    const { data, isError } = await callQuoteRaw<{ ok: boolean; status: string }>({ model: 'Seedance 2.6' });
+    expect(isError).toBe(true);
+    expect(data.ok).toBe(false);
+    expect(data.status).toBe('not_configured');
+  });
+
+  it('quotes a single model with live balance and affordability', async () => {
+    mockLibtvFetch({ usable: 500 });
+    const { data: res, isError } = await callQuoteRaw<{
+      ok: boolean;
+      mode: string;
+      modelKey: string;
+      quote: { credits: number };
+      balance: { source: string; usableCredits: number };
+      affordability: { affordable: boolean; maxRunsWithBalance: number };
+      supportedOptions: { resolutions: string[] };
+    }>({ model: 'Seedance 2.6', resolution: '720p', duration: 5 });
+
+    expect(isError).toBe(false);
+    expect(res.ok).toBe(true);
+    expect(res.mode).toBe('single');
+    expect(res.modelKey).toBe('star-video2.6');
+    expect(res.quote.credits).toBe(260);
+    expect(res.balance.source).toBe('live');
+    expect(res.balance.usableCredits).toBe(500);
+    expect(res.affordability).toEqual({
+      affordable: true,
+      remainingAfterRun: 240,
+      maxRunsWithBalance: 1,
+    });
+    expect(res.supportedOptions.resolutions).toEqual(['720p', '1080p', '4k']);
+  });
+
+  it('falls back to cached DB balance when live balance fails or live_balance=false', async () => {
+    seedLibtvCachedBalance(29);
+    const fetchMock = mockLibtvFetch({ liveBalanceOk: false });
+
+    const resFallback = await callQuote<{
+      ok: boolean;
+      balance: { source: string; usableCredits: number };
+      balanceNote?: string;
+      affordability: { affordable: boolean; maxRunsWithBalance: number };
+    }>({ model: 'Seedance 2.6' });
+    expect(resFallback.ok).toBe(true);
+    expect(resFallback.balance.source).toBe('cached_db');
+    expect(resFallback.balance.usableCredits).toBe(29);
+    expect(resFallback.balanceNote).toContain('cached DB balance');
+    expect(resFallback.affordability.affordable).toBe(false);
+
+    fetchMock.mockClear();
+    const resCachedOnly = await callQuote<{
+      ok: boolean;
+      balance: { source: string; usableCredits: number };
+    }>({ model: 'Seedance 2.6', live_balance: false });
+    expect(resCachedOnly.ok).toBe(true);
+    expect(resCachedOnly.balance.source).toBe('cached_db');
+    expect(
+      fetchMock.mock.calls.some(([u]) => String(u).includes('/member/account')),
+    ).toBe(false);
+  });
+
+  it('compares models sorted by price with per-model affordability and skipped entries', async () => {
+    mockLibtvFetch({ usable: 100 });
+    const res = await callQuote<{
+      ok: boolean;
+      mode: string;
+      models: Array<{ modelKey: string; quote: { credits: number; discounted: boolean }; affordability: { affordable: boolean; maxRunsWithBalance: number } }>;
+      skipped?: Array<{ modelKey: string }>;
+    }>({ type: 'video', sort_by: 'price' });
+
+    expect(res.ok).toBe(true);
+    expect(res.mode).toBe('compare');
+    expect(res.models.map((m) => m.modelKey)).toEqual(['wanx3.0', 'star-video2.6']);
+    expect(res.models[0]!.quote.discounted).toBe(true);
+    expect(res.models[0]!.affordability).toEqual({
+      affordable: true,
+      remainingAfterRun: 60,
+      maxRunsWithBalance: 2,
+    });
+    expect(res.models[1]!.affordability.affordable).toBe(false);
+
+    // Passing 4k skips Wan 3.0 (only supports 480P/720P) while quoting Seedance 2.6
+    const res4k = await callQuote<{
+      ok: boolean;
+      models: Array<{ modelKey: string; quote: { credits: number } }>;
+      skipped?: Array<{ modelKey: string; reason: string }>;
+    }>({ type: 'video', resolution: '4k' });
+    expect(res4k.ok).toBe(true);
+    expect(res4k.models.map((m) => m.modelKey)).toEqual(['star-video2.6']);
+    expect(res4k.skipped?.map((s) => s.modelKey)).toEqual(['wanx3.0']);
+
+    // Combining model + models compares them together
+    const combined = await callQuote<{
+      ok: boolean;
+      mode: string;
+      models: Array<{ modelKey: string }>;
+    }>({ model: 'Seedance 2.6', models: ['Wan 3.0'] });
+    expect(combined.ok).toBe(true);
+    expect(combined.mode).toBe('compare');
+    expect(combined.models.map((m) => m.modelKey)).toEqual(['star-video2.6', 'wanx3.0']);
+  });
+
+  it('sets isError=true and preserves balanceNote on quote errors (model_not_found, invalid_params)', async () => {
+    seedLibtvCachedBalance(29);
+    mockLibtvFetch({ liveBalanceOk: false });
+
+    const notFound = await callQuoteRaw<{
+      ok: boolean;
+      status: string;
+      balance?: { source: string; usableCredits: number };
+      balanceNote?: string;
+    }>({ model: 'nonexistent-model' });
+    expect(notFound.isError).toBe(true);
+    expect(notFound.data.status).toBe('model_not_found');
+    expect(notFound.data.balance?.source).toBe('cached_db');
+    expect(notFound.data.balanceNote).toContain('cached DB balance');
+
+    const badRes = await callQuoteRaw<{ ok: boolean; status: string }>({
+      model: 'Wan 3.0',
+      resolution: '4k',
+    });
+    expect(badRes.isError).toBe(true);
+    expect(badRes.data.status).toBe('invalid_params');
+  });
+
+  it('falls back to DB-stored LibTV credentials when CLI credentials file is absent', async () => {
+    const prevDir = process.env.LIBTV_CONFIG_DIR;
+    const prevTok = process.env.LIBTV_TOKEN;
+    process.env.LIBTV_CONFIG_DIR = join(dir, 'empty-libtv');
+    delete process.env.LIBTV_TOKEN;
+    try {
+      const now = new Date().toISOString();
+      db.upsertProvider({
+        id: 'libtv-db',
+        provider: 'libtv',
+        displayName: 'LibTV',
+        credentials: { token: 'db-tok', webid: 'db-wid' },
+        enabled: true,
+        createdAt: now,
+        updatedAt: now,
+      });
+      mockLibtvFetch({ usable: 300 });
+      await mount(); // no override — uses defaultResolveLibtvCredentials(db)
+
+      const { data, isError } = await callQuoteRaw<{ ok: boolean; modelKey: string }>({
+        model: 'Seedance 2.6',
+      });
+      expect(isError).toBe(false);
+      expect(data.ok).toBe(true);
+      expect(data.modelKey).toBe('star-video2.6');
+    } finally {
+      if (prevDir === undefined) delete process.env.LIBTV_CONFIG_DIR;
+      else process.env.LIBTV_CONFIG_DIR = prevDir;
+      if (prevTok === undefined) delete process.env.LIBTV_TOKEN;
+      else process.env.LIBTV_TOKEN = prevTok;
+    }
   });
 });

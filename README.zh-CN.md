@@ -72,12 +72,13 @@ open http://localhost:3000
 
 ## MCP(面向 agent 派单)
 
-`quota-watch mcp` 以 stdio 提供两个 MCP 工具:
+`quota-watch mcp` 以 stdio 提供三个 MCP 工具:
 
 | 工具 | 回答什么 |
 |---|---|
-| `get_quota_overview` | 全部渠道:窗口、剩余 %、重置时间、燃烧预测、上次轮询新鲜度 |
+| `get_quota_overview` | 全部渠道(或按 `provider` 过滤单个渠道):窗口、剩余 %、重置时间、燃烧预测、上次轮询新鲜度 |
 | `recommend_channel` | 按可派单余量排序的渠道清单(感知数据陈旧与报错);LibTV、Google Colab 这类非模型派单账户只列出、不参与排名——它们的积分/算力换不来模型派单;因上游限流而等待的渠道,只要上次读数在 2 小时内仍参与排名(原因里会注明) |
+| `quote_libtv` | LibTV 实时积分报价与余量核对(覆盖视频/图片/音频/文本):复用本机 `libtv` 登录态直调画布算价接口,按模型与具体参数返回实付积分、原价、实时折扣和当前余额可跑次数;不传 `model`(或传 `models`/`query`)可并排比价 |
 
 接入宿主示例(Claude Code):
 
@@ -174,7 +175,7 @@ daemon 是中枢:轮询各家、把快照存进 SQLite、对外提供一个 HTTP
 daemon API 对回环客户端免认证;非回环(局域网/公网)客户端需带
 `Authorization: Bearer <api.token>`,由 `daemon start --lan` 自动生成。
 
-`hiddenWindows` 让指定窗口不再出现在任何界面上——网页、`status` 和两个 MCP 工具(被隐藏的池子也不会再拉低该渠道的派单评分)。按「渠道标识 + 窗口完整名称」配置。只是不显示:采集照常进行,删掉这条规则,窗口连同历史一起回来。daemon 只在启动时读取这个文件,改完要重启 daemon(网页那边即时生效)。
+`hiddenWindows` 让指定窗口不再出现在任何界面上——网页、`status` 以及 `get_quota_overview` / `recommend_channel` 两个 MCP 工具(被隐藏的池子也不会再拉低该渠道的派单评分)。按「渠道标识 + 窗口完整名称」配置。只是不显示:采集照常进行,删掉这条规则,窗口连同历史一起回来。daemon 只在启动时读取这个文件,改完要重启 daemon(网页那边即时生效)。
 
 ## 隐私
 

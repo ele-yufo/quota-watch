@@ -29,6 +29,33 @@ export { grokProvider } from './grok.js';
 export { commandcodeProvider } from './commandcode.js';
 export { dreaminaProvider } from './dreamina.js';
 export { libtvProvider } from './libtv.js';
+export {
+  fetchLibtvCatalog,
+  clearLibtvCatalogCache,
+  resolveLibtvModel,
+  extractSupportedOptions,
+  buildLibtvQuotePayload,
+  callLibtvPowerCalculator,
+  quoteLibtvSingleModel,
+  compareLibtvModels,
+  summarizeLibtvBalance,
+  computeLibtvAffordability,
+  type LibtvCredentials,
+  type LibtvModality,
+  type LibtvModelSchema,
+  type LibtvCatalogModel,
+  type LibtvSupportedOptions,
+  type LibtvQuoteParamsInput,
+  type LibtvQuoteResult,
+  type LibtvEffectiveParams,
+  type LibtvModelQuoteEntry,
+  type LibtvBalanceSummary,
+  type LibtvAffordability,
+  type LibtvQuoteErrorStatus,
+  type LibtvResult,
+  type LibtvCompareOptions,
+  type LibtvCompareResult,
+} from './libtv-quote.js';
 export { deepseekProvider } from './deepseek.js';
 export { openrouterProvider } from './openrouter.js';
 export { aihubmixProvider } from './aihubmix.js';
