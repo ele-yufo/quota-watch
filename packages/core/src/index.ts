@@ -83,6 +83,7 @@ export {
   parseGrokUsageFile,
   attributeClaudeLogProvider,
   canonicalHostName,
+  normalizeCodexSourceId,
   normalizeProjectName,
   normalizeIsoTimestamp,
   providerDisplayName,

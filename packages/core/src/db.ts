@@ -8,6 +8,7 @@ import type { HiddenWindows } from "./config.js";
 import { PROVIDER_AUTH_META } from "./auth/provider-meta.js";
 import { hiddenFallbackProviderIds } from "./fallback.js";
 import {
+  normalizeCodexSourceId,
   providerDisplayName,
   resolveRangeWindow,
   type TokenEvent,
@@ -210,7 +211,7 @@ export class QuotaDB {
     // lock (BEGIN IMMEDIATE) on every read-only web API request while a bulk
     // token ingest or daemon poll is committing.
     const currentVersion = this.db.pragma("user_version", { simple: true }) as number;
-    if (currentVersion >= 11) return;
+    if (currentVersion >= 12) return;
 
     // One write transaction for the whole ladder, the version read included.
     // The daemon and the web server open the same file at the same moment (a
@@ -360,6 +361,60 @@ export class QuotaDB {
           updated_at TEXT NOT NULL
         )`);
         this.db.pragma("user_version = 11");
+      }
+
+      if (version < 12) {
+        // v12: Codex source_id switched from relative subdir path
+        // (`<host>:codex:2026/12/29/rollout-...`) to canonical rollout basename
+        // (`<host>:codex:rollout-...jsonl`) so moving a session into
+        // ~/.codex/archived_sessions/ or compressing to .jsonl.zst never
+        // double-counts. Migrate existing rows in-place so remote hosts'
+        // already-pushed history (whose bookmarks live on those hosts) is
+        // never lost.
+        const legacyRows = this.db
+          .prepare(
+            `SELECT id, source_id, total_tokens, output_tokens
+             FROM token_events
+             WHERE provider = 'codex' AND (
+               source_id LIKE '%/%' OR source_id LIKE '%\\%' OR source_id LIKE '%.zst:%'
+             )`,
+          )
+          .all() as Array<{
+            id: number;
+            source_id: string;
+            total_tokens: number;
+            output_tokens: number;
+          }>;
+        const findBySourceId = this.db.prepare(
+          `SELECT id, total_tokens, output_tokens FROM token_events WHERE source_id = ?`,
+        );
+        const updateSourceId = this.db.prepare(
+          `UPDATE token_events SET source_id = ? WHERE id = ?`,
+        );
+        const deleteById = this.db.prepare(`DELETE FROM token_events WHERE id = ?`);
+
+        for (const row of legacyRows) {
+          const canonical = normalizeCodexSourceId(row.source_id);
+          if (canonical === row.source_id) continue;
+          const existing = findBySourceId.get(canonical) as
+            | { id: number; total_tokens: number; output_tokens: number }
+            | undefined;
+          if (!existing) {
+            updateSourceId.run(canonical, row.id);
+          } else if (existing.id !== row.id) {
+            const legacyIsRicher =
+              row.total_tokens > existing.total_tokens ||
+              (row.total_tokens === existing.total_tokens &&
+                row.output_tokens > existing.output_tokens);
+            if (legacyIsRicher) {
+              deleteById.run(existing.id);
+              updateSourceId.run(canonical, row.id);
+            } else {
+              deleteById.run(row.id);
+            }
+          }
+        }
+        this.db.pragma("user_version = 12");
       }
     }).immediate();
   }

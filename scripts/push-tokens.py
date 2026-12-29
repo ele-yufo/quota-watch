@@ -28,9 +28,12 @@ import json
 import math
 import os
 import re
+import shutil
 import socket
 import ssl
+import subprocess
 import sys
+import threading
 import urllib.parse
 from pathlib import Path
 from typing import Any, Callable
@@ -485,6 +488,131 @@ def read_new_lines_chunked(
     return last_committed
 
 
+ZST_TIMEOUT_SEC = 120.0
+_CACHED_ZSTD_BIN: str | None = None
+_ZSTD_PROBED = False
+
+
+def resolve_zstd_bin() -> str | None:
+    global _CACHED_ZSTD_BIN, _ZSTD_PROBED
+    if _ZSTD_PROBED:
+        return _CACHED_ZSTD_BIN
+    _ZSTD_PROBED = True
+    for cand in ("/opt/homebrew/bin/zstd", "/usr/bin/zstd", "/usr/sbin/zstd", "/usr/local/bin/zstd"):
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            _CACHED_ZSTD_BIN = cand
+            return cand
+    found = shutil.which("zstd")
+    _CACHED_ZSTD_BIN = found if found and os.access(found, os.X_OK) else None
+    return _CACHED_ZSTD_BIN
+
+
+def read_zst_lines_chunked(
+    path: Path,
+    on_line: Callable[[int, str], None],
+) -> bool:
+    """Stream-decompress a .jsonl.zst file via `zstd -dc` with uncompressed byte offsets."""
+    zstd_bin = resolve_zstd_bin()
+    if not zstd_bin:
+        return False
+
+    try:
+        proc = subprocess.Popen(
+            [zstd_bin, "-dc", "--", str(path)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+    except OSError:
+        return False
+    assert proc.stdout is not None
+
+    timed_out = False
+
+    def _kill_on_timeout() -> None:
+        nonlocal timed_out
+        timed_out = True
+        try:
+            proc.kill()
+        except OSError:
+            pass
+
+    timer = threading.Timer(ZST_TIMEOUT_SEC, _kill_on_timeout)
+    timer.daemon = True
+    timer.start()
+
+    pos = 0
+    carry_parts: list[bytes] = []
+    carry_bytes = 0
+    line_too_long = False
+    line_abs_start = 0
+    completed = False
+    rc = -1
+    try:
+        while True:
+            chunk = proc.stdout.read(CHUNK_BYTES)
+            if not chunk:
+                break
+            seg_start = 0
+            while True:
+                nl = chunk.find(b"\n", seg_start)
+                if nl == -1:
+                    break
+                if not line_too_long:
+                    tail_len = nl - seg_start
+                    total_len = carry_bytes + tail_len
+                    if 0 < total_len <= MAX_LINE_BYTES:
+                        raw_line = (
+                            chunk[seg_start:nl]
+                            if not carry_parts
+                            else b"".join(carry_parts) + chunk[seg_start:nl]
+                        )
+                        on_line(line_abs_start, raw_line.decode("utf-8", errors="replace"))
+                carry_parts = []
+                carry_bytes = 0
+                line_too_long = False
+                seg_start = nl + 1
+                line_abs_start = pos + seg_start
+            if seg_start < len(chunk):
+                rem = chunk[seg_start:]
+                if not line_too_long:
+                    if carry_bytes + len(rem) > MAX_LINE_BYTES:
+                        carry_parts = []
+                        carry_bytes = 0
+                        line_too_long = True
+                    else:
+                        carry_parts.append(rem)
+                        carry_bytes += len(rem)
+            pos += len(chunk)
+        if not timed_out and not line_too_long and carry_parts and 0 < carry_bytes <= MAX_LINE_BYTES:
+            raw_line = b"".join(carry_parts)
+            on_line(line_abs_start, raw_line.decode("utf-8", errors="replace"))
+        completed = True
+    finally:
+        timer.cancel()
+        try:
+            proc.stdout.close()
+        except OSError:
+            pass
+        if (not completed or timed_out) and proc.poll() is None:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+        try:
+            rc = proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+            rc = -1
+    return completed and (not timed_out) and rc == 0
+
+
 def claude_fallback_project(root: Path, file_path: Path) -> str | None:
     try:
         rel = file_path.relative_to(root)
@@ -733,9 +861,16 @@ def collect_and_push(
         if len(pending_events) >= BATCH_SIZE:
             flush_pending()
 
-    # 2. Codex rollout JSONLs
-    codex_root = home / ".codex" / "sessions"
-    for fp in walk_matching(codex_root, lambda _p, fn: fn.startswith("rollout-") and fn.endswith(".jsonl")):
+    # 2. Codex rollout JSONLs (sessions + archived_sessions, .jsonl & .jsonl.zst)
+    codex_files: list[Path] = []
+    for root in (home / ".codex" / "sessions", home / ".codex" / "archived_sessions"):
+        codex_files.extend(
+            walk_matching(
+                root,
+                lambda _p, fn: fn.startswith("rollout-") and (fn.endswith(".jsonl") or fn.endswith(".jsonl.zst")),
+            )
+        )
+    for fp in codex_files:
         try:
             st = fp.stat()
         except OSError:
@@ -746,18 +881,37 @@ def collect_and_push(
         if prev and prev.get("mtimeMs") == mtime_ms and prev.get("fileSize") == st.st_size:
             continue
         files_scanned += 1
+        # Canonical rollout filename (without dir prefix or .zst) prevents
+        # double-counting when sessions move to archived_sessions/ or compress.
+        file_key = fp.name[:-4] if fp.name.endswith(".zst") else fp.name
+        if fp.name.endswith(".zst"):
+            ctx: dict[str, str | None] = {"model": None, "project": None, "lastTotalSig": None}
+            file_events: list[dict[str, Any]] = []
+
+            def on_codex_zst_line(off: int, line: str) -> None:
+                ev = parse_codex_line(line, host, f"codex:{file_key}:{off}", ctx)
+                if ev:
+                    file_events.append(ev)
+
+            if not read_zst_lines_chunked(fp, on_codex_zst_line):
+                continue
+            pending_events.extend(file_events)
+            pending_bookmarks[key] = {"offset": st.st_size, "mtimeMs": mtime_ms, "fileSize": st.st_size}
+            if len(pending_events) >= BATCH_SIZE:
+                flush_pending()
+            continue
+
         reset = not prev or st.st_size < prev.get("offset", 0)
         start = 0 if reset else prev["offset"]
         prev_meta = {} if reset else (prev.get("meta") or {})
-        ctx: dict[str, str | None] = {
+        ctx = {
             "model": prev_meta.get("model"),
             "project": prev_meta.get("project"),
             "lastTotalSig": prev_meta.get("lastTotalSig"),
         }
-        rel = str(fp.relative_to(codex_root))
 
         def on_codex_line(off: int, line: str) -> None:
-            ev = parse_codex_line(line, host, f"codex:{rel}:{off}", ctx)
+            ev = parse_codex_line(line, host, f"codex:{file_key}:{off}", ctx)
             if ev:
                 pending_events.append(ev)
 
@@ -772,9 +926,13 @@ def collect_and_push(
         if len(pending_events) >= BATCH_SIZE:
             flush_pending()
 
-    # 3. Antigravity transcripts
-    agy_root = home / ".gemini" / "antigravity-cli" / "brain"
-    if agy_root.exists():
+    # 3. Antigravity transcripts (CLI + Desktop IDE)
+    for agy_root in (
+        home / ".gemini" / "antigravity-cli" / "brain",
+        home / ".gemini" / "antigravity" / "brain",
+    ):
+        if not agy_root.exists():
+            continue
         for conv_dir in agy_root.iterdir():
             if not conv_dir.is_dir():
                 continue

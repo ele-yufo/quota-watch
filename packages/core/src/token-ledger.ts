@@ -25,7 +25,9 @@
  *      Reads per-turn per-model authoritative usage records.
  */
 import {
+  accessSync,
   closeSync,
+  constants as fsConstants,
   existsSync,
   openSync,
   readdirSync,
@@ -33,6 +35,8 @@ import {
   readSync,
   statSync,
 } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import type { EventEmitter } from "node:events";
 import { basename, dirname, join } from "node:path";
 import { homedir, hostname } from "node:os";
 import type { QuotaDB } from "./db.js";
@@ -616,8 +620,246 @@ const CHUNK_BYTES = 64 * 1024;
 const MAX_LINE_BYTES = 8 * 1024 * 1024;
 const FLUSH_BATCH = 500;
 const YIELD_EVERY_BYTES = 2 * 1024 * 1024;
+const ZST_TIMEOUT_MS = 120_000;
+const ZST_SYNC_MAX_BUFFER = 512 * 1024 * 1024;
 
 const yieldTick = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+
+let cachedZstdBin: string | null | undefined;
+
+function resolveZstdBin(): string | null {
+  if (cachedZstdBin !== undefined) return cachedZstdBin;
+  for (const p of ["/opt/homebrew/bin/zstd", "/usr/bin/zstd", "/usr/sbin/zstd", "/usr/local/bin/zstd"]) {
+    try {
+      accessSync(p, fsConstants.X_OK);
+      cachedZstdBin = p;
+      return p;
+    } catch {
+      /* try next candidate */
+    }
+  }
+  const probe = spawnSync("zstd", ["--version"], { stdio: "ignore", timeout: 5_000 });
+  cachedZstdBin = !probe.error && probe.status === 0 ? "zstd" : null;
+  return cachedZstdBin;
+}
+
+/** Normalize legacy path-prefixed Codex source_ids
+ *  (`<host>:codex:2026/12/29/rollout-...jsonl:<off>`) to canonical basename
+ *  (`<host>:codex:rollout-...jsonl:<off>`), stripping any subdir and `.zst`. */
+export function normalizeCodexSourceId(sourceId: string): string {
+  const marker = ":codex:";
+  const idx = sourceId.indexOf(marker);
+  if (idx < 0) return sourceId;
+  const prefix = sourceId.slice(0, idx + marker.length);
+  const rest = sourceId.slice(idx + marker.length);
+  const lastColon = rest.lastIndexOf(":");
+  if (lastColon <= 0) return sourceId;
+  const rawPath = rest.slice(0, lastColon);
+  const offsetPart = rest.slice(lastColon + 1);
+  if (!/^\d+$/.test(offsetPart)) return sourceId;
+  const slashIdx = Math.max(rawPath.lastIndexOf("/"), rawPath.lastIndexOf("\\"));
+  const base = (slashIdx >= 0 ? rawPath.slice(slashIdx + 1) : rawPath).replace(/\.zst$/, "");
+  if (!base) return sourceId;
+  return `${prefix}${base}:${offsetPart}`;
+}
+
+function scanBufferLines(
+  buf: Buffer,
+  onLine: (line: string, lineStartOffset: number) => void,
+): void {
+  let segStart = 0;
+  for (let i = 0; i < buf.length; i++) {
+    if (buf[i] === 0x0a) {
+      const len = i - segStart;
+      if (len > 0 && len <= MAX_LINE_BYTES) {
+        onLine(buf.subarray(segStart, i).toString("utf-8"), segStart);
+      }
+      segStart = i + 1;
+    }
+  }
+  if (segStart < buf.length) {
+    const len = buf.length - segStart;
+    if (len > 0 && len <= MAX_LINE_BYTES) {
+      onLine(buf.subarray(segStart).toString("utf-8"), segStart);
+    }
+  }
+}
+
+/** Decompress a .jsonl.zst file synchronously via `zstd -dc`, feeding
+ *  complete lines with uncompressed byte offsets (matching the original .jsonl
+ *  offsets so compressed & archived rollouts deduplicate cleanly). */
+function readZstLinesSync(
+  filePath: string,
+  onLine: (line: string, lineStartOffset: number) => void,
+): boolean {
+  const bin = resolveZstdBin();
+  if (!bin) return false;
+  const res = spawnSync(bin, ["-dc", "--", filePath], {
+    maxBuffer: ZST_SYNC_MAX_BUFFER,
+    timeout: ZST_TIMEOUT_MS,
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+  if (res.error || res.status !== 0 || !res.stdout) return false;
+  scanBufferLines(res.stdout as Buffer, onLine);
+  return true;
+}
+
+/** True streaming decompression of a .jsonl.zst file via `zstd -dc`:
+ *  constant O(chunk) memory regardless of uncompressed size, cooperative yields,
+ *  hard per-file timeout, and safe error propagation without uncaught events. */
+async function readZstLinesAsync(
+  filePath: string,
+  onLine: (line: string, lineStartOffset: number) => void,
+): Promise<boolean> {
+  const bin = resolveZstdBin();
+  if (!bin) return false;
+  const child = spawn(bin, ["-dc", "--", filePath], {
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+  const stdout = child.stdout;
+  if (!stdout) {
+    try {
+      child.kill("SIGKILL");
+    } catch {
+      /* ignore */
+    }
+    return false;
+  }
+
+  let spawnError = false;
+  let timedOut = false;
+  let exitCode: number | null = null;
+  let exited = false;
+
+  const exitPromise = new Promise<void>((resolve) => {
+    const ee = child as unknown as EventEmitter;
+    ee.once("error", () => {
+      spawnError = true;
+      exited = true;
+      resolve();
+    });
+    ee.once("close", (code: number | null) => {
+      exitCode = code;
+      exited = true;
+      resolve();
+    });
+  });
+
+  const timer = setTimeout(() => {
+    timedOut = true;
+    try {
+      child.kill("SIGKILL");
+    } catch {
+      /* ignore */
+    }
+  }, ZST_TIMEOUT_MS);
+  timer.unref?.();
+
+  let pos = 0;
+  let bytesSinceYield = 0;
+  let carryParts: Buffer[] = [];
+  let carryBytes = 0;
+  let lineTooLong = false;
+  let lineAbsStart = 0;
+
+  try {
+    for await (const rawChunk of stdout as AsyncIterable<Buffer | Uint8Array | string>) {
+      if (timedOut || spawnError) break;
+      const buf = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
+      const n = buf.length;
+      if (n === 0) continue;
+
+      let segStart = 0;
+      for (let i = 0; i < n; i++) {
+        if (buf[i] === 0x0a) {
+          if (!lineTooLong) {
+            const tailLen = i - segStart;
+            if (carryBytes + tailLen <= MAX_LINE_BYTES && carryBytes + tailLen > 0) {
+              const lineStr =
+                carryParts.length === 0
+                  ? buf.subarray(segStart, i).toString("utf-8")
+                  : Buffer.concat([...carryParts, buf.subarray(segStart, i)]).toString("utf-8");
+              onLine(lineStr, lineAbsStart);
+            }
+          }
+          carryParts = [];
+          carryBytes = 0;
+          lineTooLong = false;
+          segStart = i + 1;
+          lineAbsStart = pos + segStart;
+        }
+      }
+
+      if (segStart < n) {
+        const remLen = n - segStart;
+        if (!lineTooLong) {
+          if (carryBytes + remLen > MAX_LINE_BYTES) {
+            carryParts = [];
+            carryBytes = 0;
+            lineTooLong = true;
+          } else {
+            carryParts.push(Buffer.from(buf.subarray(segStart, n)));
+            carryBytes += remLen;
+          }
+        }
+      }
+
+      pos += n;
+      bytesSinceYield += n;
+      if (bytesSinceYield >= YIELD_EVERY_BYTES) {
+        bytesSinceYield = 0;
+        await yieldTick();
+      }
+    }
+
+    await exitPromise;
+    if (spawnError || timedOut || exitCode !== 0) return false;
+
+    if (!lineTooLong && carryBytes > 0 && carryBytes <= MAX_LINE_BYTES) {
+      const lineStr =
+        carryParts.length === 1
+          ? carryParts[0]!.toString("utf-8")
+          : Buffer.concat(carryParts).toString("utf-8");
+      onLine(lineStr, lineAbsStart);
+    }
+    return true;
+  } catch (err) {
+    if (spawnError || timedOut) return false;
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    if (!exited) {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        /* ignore */
+      }
+      stdout.destroy();
+      await exitPromise;
+    }
+  }
+}
+
+function codexRolloutFiles(home: string): string[] {
+  const roots = [
+    join(home, ".codex", "sessions"),
+    join(home, ".codex", "archived_sessions"),
+  ];
+  const isRollout = (_full: string, name: string) =>
+    name.startsWith("rollout-") && (name.endsWith(".jsonl") || name.endsWith(".jsonl.zst"));
+  return roots.flatMap((r) => walkFiles(r, isRollout, 6));
+}
+
+function codexCanonicalName(filePath: string): string {
+  return basename(filePath).replace(/\.zst$/, "");
+}
+
+function antigravityBrainRoots(home: string): string[] {
+  return [
+    join(home, ".gemini", "antigravity-cli", "brain"),
+    join(home, ".gemini", "antigravity", "brain"),
+  ].filter((r) => existsSync(r));
+}
 
 function walkFiles(
   root: string,
@@ -867,13 +1109,8 @@ export function ingestLocalTokenLogs(
     });
   }
 
-  // 2. OpenAI Codex (~/.codex/sessions/**/rollout-*.jsonl)
-  const codexRoot = join(home, ".codex", "sessions");
-  const codexFiles = walkFiles(
-    codexRoot,
-    (_full, name) => name.startsWith("rollout-") && name.endsWith(".jsonl"),
-    6,
-  );
+  // 2. OpenAI Codex (~/.codex/sessions + ~/.codex/archived_sessions, .jsonl & .jsonl.zst)
+  const codexFiles = codexRolloutFiles(home);
   for (const filePath of codexFiles) {
     let st;
     try {
@@ -887,6 +1124,28 @@ export function ingestLocalTokenLogs(
       continue;
     }
     filesScanned += 1;
+    // Key sourceId by the canonical rollout filename (without folder or .zst)
+    // so moving sessions/ → archived_sessions/ or compressing never double-counts.
+    const fileKey = codexCanonicalName(filePath);
+    if (filePath.endsWith(".zst")) {
+      const ctx: CodexStreamContext = { model: null, project: null, lastTotalSig: null };
+      const fileEvents: TokenEvent[] = [];
+      const ok = readZstLinesSync(filePath, (line, off) => {
+        const ev = parseCodexLine(line, host, `codex:${fileKey}:${off}`, ctx);
+        if (ev) fileEvents.push(ev);
+      });
+      if (!ok) continue;
+      for (const ev of fileEvents) pushEvent(ev);
+      flush();
+      db.setTokenIngestState({
+        filePath,
+        offset: st.size,
+        mtimeMs: st.mtimeMs,
+        fileSize: st.size,
+        meta: {},
+      });
+      continue;
+    }
     const reset = !prev || st.size < prev.offset;
     const startOffset = reset ? 0 : prev.offset;
     const ctx: CodexStreamContext = {
@@ -894,9 +1153,8 @@ export function ingestLocalTokenLogs(
       project: reset ? null : (prev.meta.project ?? null),
       lastTotalSig: reset ? null : (prev.meta.lastTotalSig ?? null),
     };
-    const relKey = filePath.slice(codexRoot.length).replace(/^\/+/, "");
     const nextOffset = readNewLinesChunked(filePath, startOffset, st.size, (line, off) => {
-      pushEvent(parseCodexLine(line, host, `codex:${relKey}:${off}`, ctx));
+      pushEvent(parseCodexLine(line, host, `codex:${fileKey}:${off}`, ctx));
     });
     flush();
     const meta: Record<string, string> = {};
@@ -912,9 +1170,8 @@ export function ingestLocalTokenLogs(
     });
   }
 
-  // 3. Antigravity (~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl)
-  const agyRoot = join(home, ".gemini", "antigravity-cli", "brain");
-  if (existsSync(agyRoot)) {
+  // 3. Antigravity (CLI ~/.gemini/antigravity-cli/brain + Desktop ~/.gemini/antigravity/brain)
+  for (const agyRoot of antigravityBrainRoots(home)) {
     let convDirs: string[] = [];
     try {
       convDirs = readdirSync(agyRoot);
@@ -1066,13 +1323,8 @@ export async function ingestLocalTokenLogsAsync(
     await yieldTick();
   }
 
-  // 2. OpenAI Codex
-  const codexRoot = join(home, ".codex", "sessions");
-  const codexFiles = walkFiles(
-    codexRoot,
-    (_full, name) => name.startsWith("rollout-") && name.endsWith(".jsonl"),
-    6,
-  );
+  // 2. OpenAI Codex (~/.codex/sessions + ~/.codex/archived_sessions, .jsonl & .jsonl.zst)
+  const codexFiles = codexRolloutFiles(home);
   for (const filePath of codexFiles) {
     let st;
     try {
@@ -1086,6 +1338,27 @@ export async function ingestLocalTokenLogsAsync(
       continue;
     }
     filesScanned += 1;
+    const fileKey = codexCanonicalName(filePath);
+    if (filePath.endsWith(".zst")) {
+      const ctx: CodexStreamContext = { model: null, project: null, lastTotalSig: null };
+      const fileEvents: TokenEvent[] = [];
+      const ok = await readZstLinesAsync(filePath, (line, off) => {
+        const ev = parseCodexLine(line, host, `codex:${fileKey}:${off}`, ctx);
+        if (ev) fileEvents.push(ev);
+      });
+      if (!ok) continue;
+      for (const ev of fileEvents) pushEvent(ev);
+      flush();
+      db.setTokenIngestState({
+        filePath,
+        offset: st.size,
+        mtimeMs: st.mtimeMs,
+        fileSize: st.size,
+        meta: {},
+      });
+      await yieldTick();
+      continue;
+    }
     const reset = !prev || st.size < prev.offset;
     const startOffset = reset ? 0 : prev.offset;
     const ctx: CodexStreamContext = {
@@ -1093,9 +1366,8 @@ export async function ingestLocalTokenLogsAsync(
       project: reset ? null : (prev.meta.project ?? null),
       lastTotalSig: reset ? null : (prev.meta.lastTotalSig ?? null),
     };
-    const relKey = filePath.slice(codexRoot.length).replace(/^\/+/, "");
     const nextOffset = await readNewLinesChunkedAsync(filePath, startOffset, st.size, (line, off) => {
-      pushEvent(parseCodexLine(line, host, `codex:${relKey}:${off}`, ctx));
+      pushEvent(parseCodexLine(line, host, `codex:${fileKey}:${off}`, ctx));
     });
     flush();
     const meta: Record<string, string> = {};
@@ -1112,9 +1384,8 @@ export async function ingestLocalTokenLogsAsync(
     await yieldTick();
   }
 
-  // 3. Antigravity
-  const agyRoot = join(home, ".gemini", "antigravity-cli", "brain");
-  if (existsSync(agyRoot)) {
+  // 3. Antigravity (CLI + Desktop IDE)
+  for (const agyRoot of antigravityBrainRoots(home)) {
     let convDirs: string[] = [];
     try {
       convDirs = readdirSync(agyRoot);
@@ -1240,7 +1511,8 @@ export function sanitizeIngestPayload(
     const totalTokens = inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens;
     if (totalTokens === 0) continue;
 
-    const sourceId = rawId.startsWith(`${host}:`) ? rawId : `${host}:${rawId}`;
+    const prefixedId = rawId.startsWith(`${host}:`) ? rawId : `${host}:${rawId}`;
+    const sourceId = provider === "codex" ? normalizeCodexSourceId(prefixedId) : prefixedId;
     const model =
       typeof e.model === "string" && e.model.trim() ? e.model.trim().slice(0, 120) : null;
     const project =

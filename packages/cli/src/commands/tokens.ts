@@ -5,7 +5,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import {
   QuotaDB,
-  ingestLocalTokenLogs,
+  ingestLocalTokenLogsAsync,
   type TokenRange,
 } from '@quota-watch/core';
 import { formatTokens } from '../render.js';
@@ -41,7 +41,7 @@ export function tokensCommand(program: Command): void {
         const db = new QuotaDB(dbPath);
         try {
           if (opts.scan) {
-            const res = ingestLocalTokenLogs(db);
+            const res = await ingestLocalTokenLogsAsync(db);
             if (!opts.json) {
               console.log(
                 chalk.dim(

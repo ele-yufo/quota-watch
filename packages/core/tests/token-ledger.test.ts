@@ -1,4 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import Database from 'better-sqlite3';
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, rmSync, utimesSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -7,6 +9,8 @@ import {
   attributeClaudeLogProvider,
   canonicalHostName,
   ingestLocalTokenLogs,
+  ingestLocalTokenLogsAsync,
+  normalizeCodexSourceId,
   normalizeProjectName,
   parseAntigravityLine,
   parseClaudeLine,
@@ -479,5 +483,217 @@ describe('ingestLocalTokenLogs + QuotaDB token queries', () => {
     expect(s.totals.totalTokens).toBe(600); // future-1 excluded, larger count preserved
     expect(s.byModel[0]?.model).toBe('claude-opus-5-6'); // metadata backfilled
     expect(s.byProject[0]?.project).toBe('quota-watch');
+  });
+
+  it('scans Codex archived_sessions & Antigravity Desktop brain without double-counting moved rollouts', async () => {
+    const home = join(tmp, 'home-arch');
+    const sessDir = join(home, '.codex', 'sessions', '2026', '12', '29');
+    const archDir = join(home, '.codex', 'archived_sessions');
+    mkdirSync(sessDir, { recursive: true });
+    mkdirSync(archDir, { recursive: true });
+
+    const rolloutContent =
+      [
+        JSON.stringify({ type: 'turn_context', payload: { cwd: '/home/yufo/Projects/ops', model: 'gpt-6.3-astra' } }),
+        JSON.stringify({
+          type: 'event_msg',
+          timestamp: '2026-12-29T10:00:00Z',
+          payload: {
+            type: 'token_count',
+            info: {
+              last_token_usage: { input_tokens: 1000, cached_input_tokens: 800, output_tokens: 100 },
+              total_token_usage: { input_tokens: 1000, cached_input_tokens: 800, output_tokens: 100, total_tokens: 1100 },
+            },
+          },
+        }),
+      ].join('\n') + '\n';
+
+    const name = 'rollout-2026-12-29T10-00-00-01a2-test.jsonl';
+    const livePath = join(sessDir, name);
+    writeFileSync(livePath, rolloutContent);
+
+    // Also place an already-archived rollout + an Antigravity Desktop transcript
+    writeFileSync(
+      join(archDir, 'rollout-2026-12-28T09-00-00-01a2-arch.jsonl'),
+      rolloutContent.replace('2026-12-29T10:00:00Z', '2026-12-28T09:00:00Z'),
+    );
+    const deskAgyDir = join(home, '.gemini', 'antigravity', 'brain', 'desk-1', '.system_generated', 'logs');
+    mkdirSync(deskAgyDir, { recursive: true });
+    writeFileSync(
+      join(deskAgyDir, 'transcript.jsonl'),
+      JSON.stringify({
+        step_index: 1,
+        type: 'PLANNER_RESPONSE',
+        created_at: '2026-12-29T11:00:00Z',
+        model: 'gemini-4-neon-xhigh',
+        input_tokens: 500,
+        cache_read_tokens: 2000,
+        output_tokens: 100,
+      }) + '\n',
+    );
+
+    ingestLocalTokenLogs(db, { homeDir: home, host: 'ZFlow13' });
+    const before = db.queryTokenSummary({ range: 'all' });
+    expect(before.byProvider.find((p) => p.provider === 'codex')?.totalTokens).toBe(2200);
+    expect(before.byProvider.find((p) => p.provider === 'antigravity')?.totalTokens).toBe(2600);
+
+    // Simulate Codex archiving the live session from sessions/ -> archived_sessions/:
+    // canonical basename source_id must prevent double-counting!
+    const { renameSync } = await import('node:fs');
+    renameSync(livePath, join(archDir, name));
+    ingestLocalTokenLogs(db, { homeDir: home, host: 'ZFlow13' });
+    const after = db.queryTokenSummary({ range: 'all' });
+    expect(after.byProvider.find((p) => p.provider === 'codex')?.totalTokens).toBe(2200);
+    expect(after.byProvider.find((p) => p.provider === 'codex')?.calls).toBe(2);
+  });
+
+  it('streams .jsonl.zst rollouts (sync + async) with exact offset parity to .jsonl', async () => {
+    const zstdProbe = spawnSync('zstd', ['--version'], { stdio: 'ignore' });
+    if (zstdProbe.error || zstdProbe.status !== 0) return;
+
+    const home = join(tmp, 'home-zst');
+    const sessDir = join(home, '.codex', 'sessions', '2026', '12', '29');
+    const archDir = join(home, '.codex', 'archived_sessions');
+    mkdirSync(sessDir, { recursive: true });
+    mkdirSync(archDir, { recursive: true });
+
+    const rolloutContent =
+      [
+        JSON.stringify({
+          type: 'session_meta',
+          payload: { cwd: '/home/yufo/Projects/quota-watch', model: 'gpt-5.4' },
+        }),
+        JSON.stringify({
+          type: 'event_msg',
+          timestamp: '2026-12-29T10:00:00Z',
+          payload: {
+            type: 'token_count',
+            info: {
+              last_token_usage: { input_tokens: 1500, cached_input_tokens: 1000, output_tokens: 200 },
+              total_token_usage: { input_tokens: 1500, cached_input_tokens: 1000, output_tokens: 200, total_tokens: 1700 },
+            },
+          },
+        }),
+      ].join('\n'); // intentionally omit trailing newline on the .zst source to test EOF flush
+
+    const baseName = 'rollout-2026-12-29T10-00-00-01a2-zst.jsonl';
+    const rawPath = join(sessDir, baseName);
+    writeFileSync(rawPath, rolloutContent + '\n');
+
+    // Compress an identical copy (without trailing \n) into archived_sessions/*.jsonl.zst
+    const zstSrcPath = join(tmp, 'no-trailing-nl.jsonl');
+    writeFileSync(zstSrcPath, rolloutContent);
+    const zstPath = join(archDir, `${baseName}.zst`);
+    const comp = spawnSync('zstd', ['-q', '-f', '-o', zstPath, zstSrcPath], { stdio: 'ignore' });
+    expect(comp.status).toBe(0);
+
+    // 1. Ingest uncompressed + .jsonl.zst together via sync -> exact offset parity prevents double-counting
+    ingestLocalTokenLogs(db, { homeDir: home, host: 'MacBook-Pro' });
+    const afterPlain = db.queryTokenSummary({ range: 'all' });
+    expect(afterPlain.byProvider.find((p) => p.provider === 'codex')?.totalTokens).toBe(1700);
+    expect(afterPlain.byProvider.find((p) => p.provider === 'codex')?.calls).toBe(1);
+
+    // 2. Remove the uncompressed file and test fresh async streaming ingestion from .jsonl.zst only
+    rmSync(rawPath);
+    const db2 = new QuotaDB(join(tmp, 'zst-only.db'));
+    try {
+      const res = await ingestLocalTokenLogsAsync(db2, { homeDir: home, host: 'MacBook-Pro' });
+      expect(res.inserted).toBe(1);
+      const sum = db2.queryTokenSummary({ range: 'all' });
+      expect(sum.byProvider.find((p) => p.provider === 'codex')?.totalTokens).toBe(1700);
+      expect(sum.byProvider.find((p) => p.provider === 'codex')?.calls).toBe(1);
+    } finally {
+      db2.close();
+    }
+  });
+
+  it('migrates v11 legacy path-prefixed Codex source_ids in-place without losing remote history', () => {
+    const v11Path = join(tmp, 'v11-mig.db');
+    // Let QuotaDB create schema, then rewind to v11 and insert legacy rows
+    const initDb = new QuotaDB(v11Path);
+    initDb.close();
+
+    const raw = new Database(v11Path);
+    raw.exec(`DELETE FROM token_events; PRAGMA user_version = 11;`);
+    const ins = raw.prepare(
+      `INSERT INTO token_events (
+        source_id, host, provider, timestamp, model, project,
+        input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, total_tokens
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    // Remote host Unix path
+    ins.run(
+      'ZFlow13:codex:2026/12/29/rollout-2026-12-29T10-00-00-abc.jsonl:4096',
+      'ZFlow13', 'codex', '2026-12-29T10:00:00.000Z', 'gpt-5.4', 'quota-watch',
+      200, 100, 800, 0, 0, 1100,
+    );
+    // Windows backslash path
+    ins.run(
+      'WinBox:codex:2026\\12\\29\\rollout-2026-12-29T11-00-00-def.jsonl:512',
+      'WinBox', 'codex', '2026-12-29T11:00:00.000Z', 'gpt-5.4', 'quota-watch',
+      300, 50, 0, 0, 0, 350,
+    );
+    // Collision: both legacy and canonical exist for same turn
+    ins.run(
+      'MacBook-Pro:codex:2026/12/29/rollout-2026-12-29T12-00-00-dup.jsonl:100',
+      'MacBook-Pro', 'codex', '2026-12-29T12:00:00.000Z', 'gpt-5.4', 'quota-watch',
+      500, 100, 400, 0, 0, 1000,
+    );
+    ins.run(
+      'MacBook-Pro:codex:rollout-2026-12-29T12-00-00-dup.jsonl:100',
+      'MacBook-Pro', 'codex', '2026-12-29T12:00:00.000Z', 'gpt-5.4', 'quota-watch',
+      500, 100, 400, 0, 0, 1000,
+    );
+    // Non-codex row untouched
+    ins.run(
+      'ZFlow13:claude:msg_keep',
+      'ZFlow13', 'claude', '2026-12-29T12:00:00.000Z', 'claude-opus-5-6', 'quota-watch',
+      100, 50, 0, 0, 0, 150,
+    );
+    raw.close();
+
+    const upgraded = new QuotaDB(v11Path);
+    try {
+      const check = new Database(v11Path, { readonly: true });
+      expect(check.pragma('user_version', { simple: true })).toBe(12);
+      const ids = (
+        check.prepare(`SELECT source_id FROM token_events ORDER BY source_id`).all() as Array<{ source_id: string }>
+      ).map((r) => r.source_id);
+      check.close();
+
+      expect(ids).toEqual([
+        'MacBook-Pro:codex:rollout-2026-12-29T12-00-00-dup.jsonl:100',
+        'WinBox:codex:rollout-2026-12-29T11-00-00-def.jsonl:512',
+        'ZFlow13:claude:msg_keep',
+        'ZFlow13:codex:rollout-2026-12-29T10-00-00-abc.jsonl:4096',
+      ]);
+    } finally {
+      upgraded.close();
+    }
+  });
+
+  it('normalizes legacy Codex sourceIds in normalizeCodexSourceId and sanitizeIngestPayload', () => {
+    expect(normalizeCodexSourceId('ZFlow13:codex:2026/12/29/rollout-a.jsonl:4096')).toBe(
+      'ZFlow13:codex:rollout-a.jsonl:4096',
+    );
+    expect(normalizeCodexSourceId('Win:codex:2026\\12\\29\\rollout-b.jsonl.zst:128')).toBe(
+      'Win:codex:rollout-b.jsonl:128',
+    );
+    const sanitized = sanitizeIngestPayload({
+      host: 'ZFlow13',
+      events: [
+        {
+          sourceId: 'codex:2026/12/29/rollout-c.jsonl:999',
+          provider: 'codex',
+          timestamp: '2026-12-29T10:00:00Z',
+          inputTokens: 10,
+          outputTokens: 5,
+        },
+      ],
+    });
+    expect(sanitized.ok).toBe(true);
+    if (sanitized.ok) {
+      expect(sanitized.events[0]?.sourceId).toBe('ZFlow13:codex:rollout-c.jsonl:999');
+    }
   });
 });
