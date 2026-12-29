@@ -621,6 +621,47 @@ export function createMcpServer(
     },
   );
 
+  server.registerTool(
+    'get_token_usage',
+    {
+      description:
+        'LLM token consumption aggregated across all tracked hosts and local CLI/agent logs ' +
+        '(Claude, Codex, Antigravity, GLM, Command Code, OpenCode Go, Kimi, Grok). Returns totals, ' +
+        'daily trend, per-provider, per-model, per-project, and per-host breakdowns (with fresh input, ' +
+        'output, cache read/write, and reasoning counts).',
+      inputSchema: {
+        range: z
+          .enum(['today', '7d', '30d', 'all'])
+          .optional()
+          .describe('Time window (default "7d")'),
+        provider: z
+          .string()
+          .optional()
+          .describe('Optional provider slug filter (e.g. "claude", "codex", "antigravity", "glm-cn")'),
+        host: z
+          .string()
+          .optional()
+          .describe('Optional host filter (e.g. "MacBook-Pro", "2080TI", "R7H255", "ZFlow13", "4090D")'),
+        tz_offset_min: z
+          .number()
+          .int()
+          .min(-840)
+          .max(840)
+          .optional()
+          .describe('Local UTC offset in minutes for "today" & daily buckets (defaults to server local timezone)'),
+      },
+    },
+    async ({ range, provider, host, tz_offset_min }) => {
+      const summary = db.queryTokenSummary({
+        range: range ?? '7d',
+        provider,
+        host,
+        tzOffsetMin: tz_offset_min,
+      });
+      return JSON_CONTENT(summary);
+    },
+  );
+
   return server;
 }
 

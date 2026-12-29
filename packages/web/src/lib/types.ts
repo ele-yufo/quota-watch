@@ -7,8 +7,63 @@
 /** Mirror of core WindowKind. */
 export type WindowKind = 'session' | 'day' | 'week' | 'month' | 'balance' | 'unknown';
 
-/** Mirror of core ProviderCategory — drives the dashboard tabs. */
+/** Mirror of core ProviderCategory — drives the quota tabs. */
 export type ProviderCategory = 'llm' | 'media' | 'gpu';
+
+/** Top-level dashboard section tabs (3 quota categories + Tokens analytics). */
+export type DashboardTab = ProviderCategory | 'tokens';
+
+/** Mirror of core TokenRange & TokenUsageSummary (client-safe). */
+export type TokenRange = 'today' | '7d' | '30d' | 'all';
+
+export interface TokenTotals {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  reasoningTokens: number;
+  totalTokens: number;
+  calls: number;
+}
+
+export interface TokenProviderBreakdown extends TokenTotals {
+  provider: string;
+  displayName: string;
+}
+
+export interface TokenModelBreakdown extends TokenTotals {
+  provider: string;
+  model: string;
+}
+
+export interface TokenDayBucket extends TokenTotals {
+  day: string;
+  byProvider: Record<string, number>;
+}
+
+export interface TokenProjectBreakdown extends TokenTotals {
+  project: string;
+  providers: string[];
+}
+
+export interface TokenHostBreakdown extends TokenTotals {
+  host: string;
+  lastEventAt: string | null;
+}
+
+export interface TokenUsageSummary {
+  range: TokenRange;
+  since: string | null;
+  until: string;
+  tzOffsetMin: number;
+  totals: TokenTotals;
+  byProvider: TokenProviderBreakdown[];
+  byModel: TokenModelBreakdown[];
+  byDay: TokenDayBucket[];
+  byProject: TokenProjectBreakdown[];
+  byHost: TokenHostBreakdown[];
+  hosts: string[];
+}
 
 /** Mirror of core WINDOW_KIND_ORDER — time-boxed windows first, a period-less
  *  usage pool next, a plain balance last. */

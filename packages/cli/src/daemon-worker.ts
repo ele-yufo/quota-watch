@@ -20,6 +20,7 @@ import {
   ensureTlsConfig,
   defaultCertsDir,
   startApiServer,
+  ingestLocalTokenLogsAsync,
   codexProvider,
   claudeProvider,
   opencodeGoProvider,
@@ -217,11 +218,39 @@ async function main(): Promise<void> {
     log('ERROR', `API server failed to start: ${err instanceof Error ? err.message : err}`);
   }
 
+  // Cooperative async local token log scan (yields every file & 2MB read so
+  // multi-GB initial backfills never stall HTTP /health /quota or OAuth refresh).
+  let tokenScanInFlight = false;
+  const runTokenScan = async (alwaysLog: boolean): Promise<void> => {
+    if (tokenScanInFlight) return;
+    tokenScanInFlight = true;
+    try {
+      const scan = await ingestLocalTokenLogsAsync(db);
+      if (alwaysLog || scan.inserted > 0 || scan.updated > 0) {
+        log(
+          'INFO',
+          `Token scan (${scan.host}): ${scan.filesScanned} scanned, ${scan.filesSkipped} unchanged, +${scan.inserted} new / ${scan.updated} updated`,
+        );
+      }
+    } catch (err) {
+      log('WARN', `Token scan failed: ${err instanceof Error ? err.message : err}`);
+    } finally {
+      tokenScanInFlight = false;
+    }
+  };
+
   // Poll immediately on startup instead of waiting for the first baseInterval
   // tick, so a freshly authenticated provider shows up without a 15-min wait.
   void scheduler.pollNow().then(() => {
     log('INFO', 'Initial poll complete');
+    void runTokenScan(true);
   });
+
+  // Periodic incremental local token log scan (2 min cadence; unchanged files
+  // are skipped by mtime+size in <1ms).
+  setInterval(() => {
+    void runTokenScan(false);
+  }, 2 * 60 * 1000).unref();
 
   // One-off full VACUUM on boot — reclaims space from the pre-throttle era
   // (87MB → ~25-30MB). WAL must be checkpointed first or VACUUM has nothing

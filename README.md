@@ -34,8 +34,9 @@ shows you — everywhere you look — exactly how much is left and when it reset
 - ⚡ **Near-realtime** — ~10 s when usage is moving, backing off when idle. GLM tips over its cap and you see it in seconds, not half an hour.
 - 🧭 **One unified model** — every quota window carries a *kind* (session · day · week · month · balance), so `5h`, `7d` and `1mo` always read the same order across every surface.
 - 🔀 **Per-provider on/off switch** — pause a subscription and it stops polling *and* disappears from the dashboard, CLI and MCP views; resume it any time from the setup page.
-- 🎨 **A single Magazine dashboard** — editorial broadsheet layout split into **LLM**, **Media**, and **GPU** tabs; one deliberate design, no theme switcher.
-- 🤖 **MCP server** — agents query quota state and get headroom-ranked channel recommendations over stdio or HTTPS.
+- 🎨 **A single Magazine dashboard** — editorial broadsheet layout split into **LLM**, **Media**, **GPU**, and **Tokens** tabs; one deliberate design, no theme switcher.
+- 📊 **Multi-host LLM token ledger** — incrementally scans local & remote CLI/agent logs (Claude Code + GLM/Kimi/OpenCode Go/Command Code wrappers, Codex, Antigravity, Grok) into SQLite with daily trends and per-provider / model / project / host breakdowns (fresh input, output, cache read/write).
+- 🤖 **MCP server** — agents query quota state, headroom-ranked channel recommendations, and multi-host token usage over stdio or HTTPS.
 - 🔒 **Local-first & private** — SQLite on your machine; credentials are used only to call each provider's own API and are never uploaded anywhere.
 
 ## The web dashboard — Magazine
@@ -67,6 +68,7 @@ open http://localhost:3000
 | Command | Description |
 |---|---|
 | `quota-watch status [--json]` | Quick quota overview |
+| `quota-watch tokens [--range today\|7d\|30d\|all] [--provider <slug>] [--host <name>] [--scan] [--json]` | Multi-host LLM token consumption breakdown by provider, model, project, and host |
 | `quota-watch dashboard` | Interactive TUI |
 | `quota-watch config add/list/test/remove <provider>` | Manage providers |
 | `quota-watch daemon start [--lan]` | Background polling + API (`--lan` binds `0.0.0.0` with token auth, for LAN/tunnel access) |
@@ -74,13 +76,14 @@ open http://localhost:3000
 
 ## MCP (for agent dispatch)
 
-For agent harnesses, `quota-watch mcp` serves three MCP tools over stdio:
+For agent harnesses, `quota-watch mcp` serves four MCP tools over stdio:
 
 | Tool | What it answers |
 |---|---|
 | `get_quota_overview` | All channels (or one filtered by `provider`): windows, remaining %, resets, burn predictions, last-poll freshness |
 | `recommend_channel` | Headroom-ranked channel list for dispatching a task (staleness- and error-aware). Non-dispatch channels such as LibTV (media credits) and Google Colab (compute units) are listed but never ranked — their quota doesn't buy model dispatch. A channel waiting out upstream rate limits is still ranked on its last reading while that is under 2h old — the reason says so |
 | `quote_libtv` | Real-time LibTV credit quote and live balance check (video/image/audio/text). Calls LibTV's canvas pricing calculator for exact per-parameter credits (including reference video/image/audio inputs & per-mode discounts), original price, live discount ratio, and affordability (`maxRunsWithBalance`); omit `model` (or pass `models`/`query`) to compare models side-by-side |
+| `get_token_usage` | Multi-host LLM token usage summary (filterable by `range`, `provider`, `host`, `tz_offset_min`): totals, daily trend, and per-provider, per-model, per-project, and per-host breakdowns |
 
 Register it with your harness, e.g. Claude Code:
 
@@ -164,13 +167,14 @@ stops polling that channel. If both are exhausted, both stay visible.
 quota-watch/
 ├── packages/core/    unified quota model (window kinds) + providers + scheduler
 │                     + daemon HTTPS API + CLI-credential reuse/refresh
-├── packages/cli/     status · config · dashboard · daemon · mcp (stdio server)
+├── packages/cli/     status · tokens · config · dashboard · daemon · mcp (stdio server)
 ├── packages/web/     Next.js dashboard — single Magazine layout, :3000
+├── scripts/          push-tokens.py (remote-host incremental token log pusher)
 └── deploy/mac/       launchd agents: daemon + web (+ optional frp tunnel)
 ```
 
-The daemon is the hub: it polls providers, persists snapshots to SQLite, and serves
-one HTTPS API (`/health`, `/quota`, `/poll`, `/mcp`). The web dashboard and MCP
+The daemon is the hub: it polls providers, persists snapshots and token usage to SQLite, and serves
+one HTTPS API (`/health`, `/quota`, `/poll`, `/tokens`, `/tokens/ingest`, `/mcp`). The web dashboard and MCP
 clients are views of it.
 
 A poll that dies on the network path (proxy node switch, DNS, route flap) is retried

@@ -2,6 +2,7 @@
 
 import { Command } from 'commander';
 import { statusCommand } from './commands/status.js';
+import { tokensCommand } from './commands/tokens.js';
 import { registerConfigCommand } from './commands/config.js';
 import { dashboardCommand } from './commands/dashboard.js';
 import { registerDaemonCommand } from './commands/daemon.js';
@@ -19,6 +20,7 @@ program
 
 // Register commands
 statusCommand(program);
+tokensCommand(program);
 registerConfigCommand(program);
 dashboardCommand(program);
 registerDaemonCommand(program);

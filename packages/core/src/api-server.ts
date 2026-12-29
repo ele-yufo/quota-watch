@@ -26,22 +26,35 @@ import type { QuotaScheduler } from "./scheduler.js";
 import { sortWindowsByKind } from "./windows.js";
 import { isNetworkFailure } from "./providers/base.js";
 import { getProviderCategory, type ProviderCategory } from "./auth/provider-meta.js";
+import { sanitizeIngestPayload, type TokenRange } from "./token-ledger.js";
 
-/** Read and JSON-parse a request body (capped), null on empty/oversize/invalid. */
-async function readJsonBody(req: IncomingMessage, maxBytes = 4096): Promise<unknown> {
+type BodyReadResult =
+  | { ok: true; value: unknown }
+  | { ok: false; reason: "empty" | "oversize" | "invalid_json" };
+
+/** Read and JSON-parse a request body (capped), reporting oversize distinctly. */
+async function readJsonBodyDetailed(
+  req: IncomingMessage,
+  maxBytes = 4096,
+): Promise<BodyReadResult> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req) {
     size += (chunk as Buffer).length;
-    if (size > maxBytes) return null;
+    if (size > maxBytes) return { ok: false, reason: "oversize" };
     chunks.push(chunk as Buffer);
   }
-  if (chunks.length === 0) return null;
+  if (chunks.length === 0) return { ok: false, reason: "empty" };
   try {
-    return JSON.parse(Buffer.concat(chunks).toString("utf-8"));
+    return { ok: true, value: JSON.parse(Buffer.concat(chunks).toString("utf-8")) };
   } catch {
-    return null;
+    return { ok: false, reason: "invalid_json" };
   }
+}
+
+async function readJsonBody(req: IncomingMessage, maxBytes = 4096): Promise<unknown> {
+  const res = await readJsonBodyDetailed(req, maxBytes);
+  return res.ok ? res.value : null;
 }
 
 export interface ApiServerOptions {
@@ -218,6 +231,50 @@ export function startApiServer(options: ApiServerOptions): Promise<Server> {
         const providerId = url.searchParams.get("provider") ?? undefined;
         await scheduler.pollNow(providerId);
         sendJson(res, 200, { ok: true, polled: providerId ?? "all" });
+        return;
+      }
+
+      if (req.method === "GET" && url.pathname === "/tokens") {
+        const rawRange = url.searchParams.get("range");
+        const range: TokenRange =
+          rawRange === "today" || rawRange === "7d" || rawRange === "30d" || rawRange === "all"
+            ? rawRange
+            : "7d";
+        const provider = url.searchParams.get("provider") ?? undefined;
+        const host = url.searchParams.get("host") ?? undefined;
+        const rawTz = url.searchParams.get("tz");
+        const tzOffsetMin = rawTz !== null && rawTz !== "" && Number.isFinite(Number(rawTz))
+          ? Number(rawTz)
+          : undefined;
+        sendJson(res, 200, db.queryTokenSummary({ range, provider, host, tzOffsetMin }));
+        return;
+      }
+
+      if (req.method === "POST" && url.pathname === "/tokens/ingest") {
+        const read = await readJsonBodyDetailed(req, 4 * 1024 * 1024);
+        if (!read.ok && read.reason === "oversize") {
+          const payload = JSON.stringify({ ok: false, error: "payload exceeds 4MB limit" });
+          res.writeHead(413, {
+            "Content-Type": "application/json; charset=utf-8",
+            "Content-Length": Buffer.byteLength(payload),
+            Connection: "close",
+          });
+          res.end(payload);
+          return;
+        }
+        const parsed = sanitizeIngestPayload(read.ok ? read.value : null);
+        if (!parsed.ok) {
+          sendJson(res, 400, { ok: false, error: parsed.error });
+          return;
+        }
+        const resUpsert = db.upsertTokenEvents(parsed.events);
+        sendJson(res, 200, {
+          ok: true,
+          host: parsed.host,
+          accepted: parsed.events.length,
+          inserted: resUpsert.inserted,
+          updated: resUpsert.updated,
+        });
         return;
       }
 

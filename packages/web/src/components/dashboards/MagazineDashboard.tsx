@@ -4,13 +4,15 @@ import Link from "next/link";
 import { useRef } from "react";
 import { Header } from "@/components/Header";
 import { ProviderRow } from "@/components/ProviderRow";
-import type { CardData, ProviderCategory } from "@/lib/types";
+import { TokensDashboard } from "@/components/dashboards/TokensDashboard";
+import type { CardData, DashboardTab } from "@/lib/types";
 import type { DashboardProps } from "./types";
 
-const TABS: Array<{ id: ProviderCategory; label: string; kicker: string }> = [
+const TABS: Array<{ id: DashboardTab; label: string; kicker: string }> = [
   { id: "llm", label: "LLM", kicker: "chat · coding · api" },
   { id: "media", label: "Media", kicker: "video · image · audio" },
   { id: "gpu", label: "GPU", kicker: "compute · cloud" },
+  { id: "tokens", label: "Tokens", kicker: "consumption · models · hosts" },
 ];
 
 /** True when a channel needs attention (dead login, collector failure, or <10% left).
@@ -45,7 +47,8 @@ export function MagazineDashboard({
 }: DashboardProps) {
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const activeTabMeta = TABS.find((t) => t.id === activeTab) ?? TABS[0]!;
-  const visibleCards = cards.filter((c) => c.category === activeTab);
+  const isTokensTab = activeTab === "tokens";
+  const visibleCards = isTokensTab ? [] : cards.filter((c) => c.category === activeTab);
   const hasSnapshots = visibleCards.some((c) => c.windows.length > 0);
   const showOfflineBanner = daemon !== null && !daemon.running && cards.length > 0;
 
@@ -74,10 +77,11 @@ export function MagazineDashboard({
         >
           {TABS.map((tab, idx) => {
             const selected = tab.id === activeTab;
-            const group = cards.filter((c) => c.category === tab.id);
+            const isCategory = tab.id !== "tokens";
+            const group = isCategory ? cards.filter((c) => c.category === tab.id) : [];
             // Show the badge on the active tab too: the dot is the tab's own
             // status, not just a nudge from a neighbouring section.
-            const alert = group.some(cardNeedsAttention);
+            const alert = isCategory && group.some(cardNeedsAttention);
             return (
               <button
                 key={tab.id}
@@ -101,15 +105,17 @@ export function MagazineDashboard({
                 <span className="font-serif font-medium text-[15px] leading-[1.2] tracking-[-0.01em]">
                   {tab.label}
                 </span>
-                <span
-                  className={`font-mono text-[10px] leading-none tracking-[0.06em] tnum transition-colors ${
-                    selected
-                      ? "text-ink-2"
-                      : "text-ink-4 group-hover:text-ink-3"
-                  }`}
-                >
-                  {group.length}
-                </span>
+                {isCategory && (
+                  <span
+                    className={`font-mono text-[10px] leading-none tracking-[0.06em] tnum transition-colors ${
+                      selected
+                        ? "text-ink-2"
+                        : "text-ink-4 group-hover:text-ink-3"
+                    }`}
+                  >
+                    {group.length}
+                  </span>
+                )}
                 {alert && (
                   <span
                     className="w-1.5 h-1.5 rounded-full bg-vermillion self-center"
@@ -147,7 +153,9 @@ export function MagazineDashboard({
         id={`panel-${activeTab}`}
         aria-labelledby={`tab-${activeTab}`}
       >
-        {visibleCards.length > 0 ? (
+        {isTokensTab ? (
+          <TokensDashboard />
+        ) : visibleCards.length > 0 ? (
           <section
             aria-label="providers"
             className={`${
@@ -176,7 +184,7 @@ export function MagazineDashboard({
         )}
       </div>
 
-      {visibleCards.length > 0 && !hasSnapshots && daemon?.running && (
+      {!isTokensTab && visibleCards.length > 0 && !hasSnapshots && daemon?.running && (
         <p className="font-serif italic text-[13px] text-ink-3 text-center mt-6">
           daemon 已运行，等待第一轮采集（约 10 秒）…
         </p>

@@ -1,7 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { CardData, DaemonStatus, ProviderCategory, QuotaApiProvider } from "@/lib/types";
+import type {
+  CardData,
+  DaemonStatus,
+  DashboardTab,
+  ProviderCategory,
+  QuotaApiProvider,
+} from "@/lib/types";
 import { WINDOW_KIND_ORDER } from "@/lib/types";
 import { MagazineDashboard } from "@/components/dashboards/MagazineDashboard";
 import { ControlDock } from "@/components/ControlDock";
@@ -30,8 +36,8 @@ const AUTO_POLL_MIN_GAP_MS = 60_000;
 const AUTO_POLL_KEY = "quota-watch.lastAutoPoll";
 const TAB_STORAGE_KEY = "quota-watch.tab";
 
-function parseTab(value: string | null): ProviderCategory | null {
-  if (value === "llm" || value === "gpu") return value;
+function parseTab(value: string | null): DashboardTab | null {
+  if (value === "llm" || value === "gpu" || value === "tokens") return value;
   // Accept legacy "diffusion" slug from bookmarks / saved localStorage
   if (value === "media" || value === "diffusion") return "media";
   return null;
@@ -122,7 +128,7 @@ export default function Page() {
   const [polling, setPolling] = useState(false);
   const [selected, setSelected] = useState<CardData | null>(null);
   const [pollFailed, setPollFailed] = useState(false);
-  const [activeTab, setActiveTab] = useState<ProviderCategory>("llm");
+  const [activeTab, setActiveTab] = useState<DashboardTab>("llm");
   const running = useRef(false);
   const rerunQueued = useRef(false);
   const refreshRef = useRef<(() => Promise<void>) | undefined>(undefined);
@@ -175,7 +181,7 @@ export default function Page() {
     }
   }, []);
 
-  const handleTabChange = useCallback((next: ProviderCategory) => {
+  const handleTabChange = useCallback((next: DashboardTab) => {
     setActiveTab(next);
     try {
       localStorage.setItem(TAB_STORAGE_KEY, next);

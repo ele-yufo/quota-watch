@@ -32,8 +32,9 @@
 - ⚡ **近实时** —— 用量变动时约 10 秒刷新,空闲时自动降频。GLM 一超配额你几秒就看到,不是等半小时。
 - 🧭 **统一模型** —— 每个配额窗口带「类型」(session · day · week · month · balance),`5h`/`7d`/`1mo` 在每个端都按同一顺序呈现。
 - 🔀 **每个订阅独立开关** —— 停掉某个订阅即停止采集并从看板、CLI 与 MCP 隐藏,随时在 setup 页恢复。
-- 🎨 **单一 Magazine 仪表盘** —— 编辑印刷风排版,分「LLM」「Media」「GPU」三个页签,一个确定的设计,无主题切换器。
-- 🤖 **MCP Server** —— agent 经 stdio 或 HTTPS 查询配额状态、拿按余量排序的派单建议。
+- 🎨 **单一 Magazine 仪表盘** —— 编辑印刷风排版,分「LLM」「Media」「GPU」「Tokens」四个页签,一个确定的设计,无主题切换器。
+- 📊 **跨机 LLM Token 消耗台账** —— 增量扫描本机及多台执行机的 CLI/Agent 会话日志(Claude Code 及 GLM/Kimi/OpenCode Go/Command Code wrapper、Codex、Antigravity、Grok),按今日 / 7 天 / 30 天 / 全部展示每日趋势、各渠道/模型/项目/主机拆解(含 fresh input / output / cache read & write)。
+- 🤖 **MCP Server** —— agent 经 stdio 或 HTTPS 查询配额状态、拿按余量排序的派单建议、读取跨机 token 消耗。
 - 🔒 **本地优先、隐私** —— SQLite 存本机;凭据只用于调各家自己的接口,从不上传任何地方。
 
 ## 网页仪表盘 —— Magazine
@@ -65,6 +66,7 @@ open http://localhost:3000
 | 命令 | 说明 |
 |---|---|
 | `quota-watch status [--json]` | 快速概览 |
+| `quota-watch tokens [--range today\|7d\|30d\|all] [--provider <slug>] [--host <name>] [--scan] [--json]` | 跨机 LLM token 消耗统计与按渠道/模型/项目/主机拆解 |
 | `quota-watch dashboard` | 交互式 TUI |
 | `quota-watch config add/list/test/remove <provider>` | 管理渠道 |
 | `quota-watch daemon start [--lan]` | 后台采集 + API(`--lan` 绑 `0.0.0.0` + token 认证,供局域网/隧道访问) |
@@ -72,13 +74,14 @@ open http://localhost:3000
 
 ## MCP(面向 agent 派单)
 
-`quota-watch mcp` 以 stdio 提供三个 MCP 工具:
+`quota-watch mcp` 以 stdio 提供四个 MCP 工具:
 
 | 工具 | 回答什么 |
 |---|---|
 | `get_quota_overview` | 全部渠道(或按 `provider` 过滤单个渠道):窗口、剩余 %、重置时间、燃烧预测、上次轮询新鲜度 |
 | `recommend_channel` | 按可派单余量排序的渠道清单(感知数据陈旧与报错);LibTV、Google Colab 这类非模型派单账户只列出、不参与排名——它们的积分/算力换不来模型派单;因上游限流而等待的渠道,只要上次读数在 2 小时内仍参与排名(原因里会注明) |
 | `quote_libtv` | LibTV 实时积分报价与余量核对(覆盖视频/图片/音频/文本):复用本机 `libtv` 登录态直调画布算价接口,按模型与具体参数(含参考视频/图/音频及各模式折扣)返回实付积分、原价、实时折扣和当前余额可跑次数;不传 `model`(或传 `models`/`query`)可并排比价 |
+| `get_token_usage` | 汇总全部已接入主机与本机 CLI 日志的 LLM token 消耗(支持 `range` / `provider` / `host` / `tz_offset_min` 过滤),返回总消耗、每日趋势、分渠道/分模型/分项目/分主机拆解 |
 
 接入宿主示例(Claude Code):
 
@@ -140,13 +143,14 @@ OpenCode Go 窗口语义(服务端定义):5h 是真滚动窗口;**weekly 周一 
 quota-watch/
 ├── packages/core/    统一配额模型(窗口 kind)+ providers + 调度器
 │                     + daemon HTTP API + CLI 凭据复用/刷新
-├── packages/cli/     status · config · dashboard · daemon · mcp(stdio server)
+├── packages/cli/     status · tokens · config · dashboard · daemon · mcp(stdio server)
 ├── packages/web/     Next.js 仪表盘 —— 单一 Magazine 布局,:3000
+├── scripts/          push-tokens.py(远程执行机增量上报本机 token 日志)
 └── deploy/mac/       launchd agent:daemon + web(+ 可选 frp 隧道)
 ```
 
-daemon 是中枢:轮询各家、把快照存进 SQLite、对外提供一个 HTTPS API(`/health`、
-`/quota`、`/poll`、`/mcp`)。网页仪表盘与 MCP 客户端都是它的视图。
+daemon 是中枢:轮询各家、把快照与 token 台账存进 SQLite、对外提供一个 HTTPS API(`/health`、
+`/quota`、`/poll`、`/tokens`、`/tokens/ingest`、`/mcp`)。网页仪表盘与 MCP 客户端都是它的视图。
 
 采集请求如果是断在网络路径上(代理切节点、DNS、路由抖动),10 秒后补采一次,不等下一轮;
 这类失败还在时,`/quota` 用 `poll.network: true` 标出该渠道——仪表盘显示「网络不通」,

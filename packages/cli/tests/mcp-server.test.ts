@@ -812,4 +812,63 @@ describe('quote_libtv', () => {
       else process.env.LIBTV_TOKEN = prevTok;
     }
   });
+
+  it('get_token_usage aggregates multi-host LLM tokens with provider & host filters', async () => {
+    const now = new Date().toISOString();
+    db.upsertTokenEvents([
+      {
+        sourceId: 'MacBook-Pro:claude:m1',
+        host: 'MacBook-Pro',
+        provider: 'claude',
+        timestamp: now,
+        model: 'claude-opus-5-6',
+        project: 'quota-watch',
+        inputTokens: 1000,
+        outputTokens: 500,
+        cacheReadTokens: 3000,
+        cacheWriteTokens: 0,
+        reasoningTokens: 0,
+        totalTokens: 4500,
+      },
+      {
+        sourceId: '2080TI:agy:c1:s1',
+        host: '2080TI',
+        provider: 'antigravity',
+        timestamp: now,
+        model: 'gemini-4-neon-xhigh',
+        project: 'Video_Production/Scripts',
+        inputTokens: 2000,
+        outputTokens: 400,
+        cacheReadTokens: 8000,
+        cacheWriteTokens: 0,
+        reasoningTokens: 0,
+        totalTokens: 10400,
+      },
+    ]);
+    await mount();
+    const raw1 = await client!.callTool({
+      name: 'get_token_usage',
+      arguments: { range: '7d' },
+    });
+    expect(raw1.isError).not.toBe(true);
+    const res = JSON.parse(
+      (raw1.content as Array<{ text: string }>)[0]!.text,
+    ) as {
+      totals: { totalTokens: number; calls: number };
+      byProvider: Array<{ provider: string; totalTokens: number }>;
+      hosts: string[];
+    };
+    expect(res.totals).toMatchObject({ totalTokens: 14900, calls: 2 });
+    expect(res.hosts).toEqual(['2080TI', 'MacBook-Pro']);
+    expect(res.byProvider[0]).toMatchObject({ provider: 'antigravity', totalTokens: 10400 });
+
+    const raw2 = await client!.callTool({
+      name: 'get_token_usage',
+      arguments: { range: '7d', provider: 'claude', host: 'MacBook-Pro' },
+    });
+    const filtered = JSON.parse(
+      (raw2.content as Array<{ text: string }>)[0]!.text,
+    ) as { totals: { totalTokens: number; calls: number } };
+    expect(filtered.totals).toMatchObject({ totalTokens: 4500, calls: 1 });
+  });
 });

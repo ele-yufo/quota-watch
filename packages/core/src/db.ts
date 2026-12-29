@@ -7,6 +7,15 @@ import { classifyWindowKind, type WindowKind } from "./windows.js";
 import type { HiddenWindows } from "./config.js";
 import { PROVIDER_AUTH_META } from "./auth/provider-meta.js";
 import { hiddenFallbackProviderIds } from "./fallback.js";
+import {
+  providerDisplayName,
+  resolveRangeWindow,
+  type TokenEvent,
+  type TokenIngestState,
+  type TokenQueryOptions,
+  type TokenTotals,
+  type TokenUsageSummary,
+} from "./token-ledger.js";
 
 export type { ProviderConfig, UsageSnapshot } from "./types.js";
 
@@ -191,11 +200,18 @@ export class QuotaDB {
       /* best effort */
     }
     this.db.pragma("journal_mode = WAL");
+    this.db.pragma("busy_timeout = 10000");
     this.db.pragma("foreign_keys = ON");
     this.migrate();
   }
 
   private migrate(): void {
+    // Fast-path when already on the latest schema: avoids acquiring a write
+    // lock (BEGIN IMMEDIATE) on every read-only web API request while a bulk
+    // token ingest or daemon poll is committing.
+    const currentVersion = this.db.pragma("user_version", { simple: true }) as number;
+    if (currentVersion >= 11) return;
+
     // One write transaction for the whole ladder, the version read included.
     // The daemon and the web server open the same file at the same moment (a
     // reboot starts both), and check-then-ALTER across two processes raced:
@@ -310,6 +326,40 @@ export class QuotaDB {
           SET last_ok_at = last_poll_at
           WHERE last_status = 'ok' AND last_ok_at IS NULL`);
         this.db.pragma("user_version = 10");
+      }
+
+      if (version < 11) {
+        // v11: multi-host LLM token consumption ledger (actual per-turn tokens
+        // from local CLI/agent session logs + remote host pushes). Unlike the
+        // retired v3 experiment, this stores exact input/output/cache/reasoning
+        // counts without speculative budget extrapolation.
+        this.db.exec(`CREATE TABLE IF NOT EXISTS token_events (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          source_id TEXT NOT NULL UNIQUE,
+          host TEXT NOT NULL DEFAULT 'local',
+          provider TEXT NOT NULL,
+          timestamp TEXT NOT NULL,
+          model TEXT,
+          project TEXT,
+          input_tokens INTEGER NOT NULL DEFAULT 0,
+          output_tokens INTEGER NOT NULL DEFAULT 0,
+          cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+          cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+          reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+          total_tokens INTEGER NOT NULL
+        )`);
+        this.db.exec(`CREATE INDEX IF NOT EXISTS idx_token_events_ts ON token_events(timestamp)`);
+        this.db.exec(`CREATE INDEX IF NOT EXISTS idx_token_events_provider_ts ON token_events(provider, timestamp)`);
+        this.db.exec(`CREATE INDEX IF NOT EXISTS idx_token_events_host_ts ON token_events(host, timestamp)`);
+        this.db.exec(`CREATE TABLE IF NOT EXISTS token_ingest_state (
+          file_path TEXT PRIMARY KEY,
+          offset INTEGER NOT NULL,
+          mtime_ms REAL NOT NULL DEFAULT 0,
+          file_size INTEGER NOT NULL DEFAULT 0,
+          meta_json TEXT,
+          updated_at TEXT NOT NULL
+        )`);
+        this.db.pragma("user_version = 11");
       }
     }).immediate();
   }
@@ -740,5 +790,310 @@ export class QuotaDB {
     return typeof r.window_kind === "string" && r.window_kind
       ? (r.window_kind as WindowKind)
       : classifyWindowKind(r.window_name as string);
+  }
+
+  // ── Token usage ledger (v11) ─────────────────────────────────────────
+
+  getTokenIngestState(filePath: string): TokenIngestState | null {
+    const row = this.db
+      .prepare(
+        `SELECT file_path, offset, mtime_ms, file_size, meta_json
+         FROM token_ingest_state WHERE file_path = ?`,
+      )
+      .get(filePath) as
+      | {
+          file_path: string;
+          offset: number;
+          mtime_ms: number;
+          file_size: number;
+          meta_json: string | null;
+        }
+      | undefined;
+    if (!row) return null;
+    let meta: Record<string, string> = {};
+    if (row.meta_json) {
+      try {
+        const parsed = JSON.parse(row.meta_json);
+        if (parsed && typeof parsed === "object") meta = parsed as Record<string, string>;
+      } catch {
+        meta = {};
+      }
+    }
+    return {
+      filePath: row.file_path,
+      offset: row.offset,
+      mtimeMs: row.mtime_ms,
+      fileSize: row.file_size,
+      meta,
+    };
+  }
+
+  setTokenIngestState(state: TokenIngestState): void {
+    this.db
+      .prepare(
+        `INSERT INTO token_ingest_state (file_path, offset, mtime_ms, file_size, meta_json, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(file_path) DO UPDATE SET
+           offset = excluded.offset,
+           mtime_ms = excluded.mtime_ms,
+           file_size = excluded.file_size,
+           meta_json = excluded.meta_json,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        state.filePath,
+        state.offset,
+        state.mtimeMs,
+        state.fileSize,
+        Object.keys(state.meta).length > 0 ? JSON.stringify(state.meta) : null,
+        new Date().toISOString(),
+      );
+  }
+
+  /**
+   * Idempotently upsert token events in one transaction.
+   * When a streaming turn is rewritten with the same source_id (e.g. Claude
+   * Code rewriting an assistant message as output tokens finish), the larger
+   * final count replaces the partial stub while duplicates stay no-ops.
+   */
+  upsertTokenEvents(events: TokenEvent[]): { inserted: number; updated: number } {
+    if (events.length === 0) return { inserted: 0, updated: 0 };
+    const existingStmt = this.db.prepare(
+      `SELECT total_tokens, output_tokens, model, project FROM token_events WHERE source_id = ?`,
+    );
+    const insertStmt = this.db.prepare(
+      `INSERT INTO token_events (
+         source_id, host, provider, timestamp, model, project,
+         input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+         reasoning_tokens, total_tokens
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    const updateStmt = this.db.prepare(
+      `UPDATE token_events SET
+         host = ?, provider = ?, timestamp = ?, model = COALESCE(?, model),
+         project = COALESCE(?, project),
+         input_tokens = ?, output_tokens = ?, cache_read_tokens = ?,
+         cache_write_tokens = ?, reasoning_tokens = ?, total_tokens = ?
+       WHERE source_id = ?`,
+    );
+    const metaOnlyStmt = this.db.prepare(
+      `UPDATE token_events SET
+         model = COALESCE(model, ?),
+         project = COALESCE(project, ?)
+       WHERE source_id = ?`,
+    );
+
+    let inserted = 0;
+    let updated = 0;
+    const run = this.db.transaction((batch: TokenEvent[]) => {
+      for (const e of batch) {
+        const cur = existingStmt.get(e.sourceId) as
+          | {
+              total_tokens: number;
+              output_tokens: number;
+              model: string | null;
+              project: string | null;
+            }
+          | undefined;
+        if (!cur) {
+          insertStmt.run(
+            e.sourceId,
+            e.host,
+            e.provider,
+            e.timestamp,
+            e.model,
+            e.project,
+            e.inputTokens,
+            e.outputTokens,
+            e.cacheReadTokens,
+            e.cacheWriteTokens,
+            e.reasoningTokens,
+            e.totalTokens,
+          );
+          inserted += 1;
+        } else if (
+          e.totalTokens > cur.total_tokens ||
+          (e.totalTokens === cur.total_tokens && e.outputTokens > cur.output_tokens)
+        ) {
+          updateStmt.run(
+            e.host,
+            e.provider,
+            e.timestamp,
+            e.model,
+            e.project,
+            e.inputTokens,
+            e.outputTokens,
+            e.cacheReadTokens,
+            e.cacheWriteTokens,
+            e.reasoningTokens,
+            e.totalTokens,
+            e.sourceId,
+          );
+          updated += 1;
+        } else if ((!cur.model && e.model) || (!cur.project && e.project)) {
+          metaOnlyStmt.run(e.model, e.project, e.sourceId);
+          updated += 1;
+        }
+      }
+    });
+    run(events);
+    return { inserted, updated };
+  }
+
+  /** Aggregate token usage for Web dashboard, CLI `tokens`, and MCP `get_token_usage`. */
+  queryTokenSummary(opts: TokenQueryOptions = {}): TokenUsageSummary {
+    const range = opts.range ?? "7d";
+    const { since, until, tzOffsetMin } = resolveRangeWindow(range, opts.tzOffsetMin, opts.nowMs);
+    const tzMod = `${tzOffsetMin >= 0 ? "+" : ""}${tzOffsetMin} minutes`;
+
+    const where: string[] = [];
+    const params: unknown[] = [];
+    if (since) {
+      where.push("timestamp >= ?");
+      params.push(since);
+    }
+    if (range !== "all" || opts.nowMs !== undefined) {
+      where.push("timestamp <= ?");
+      params.push(until);
+    }
+    if (opts.provider?.trim()) {
+      where.push("provider = ?");
+      params.push(opts.provider.trim().toLowerCase());
+    }
+    if (opts.host?.trim()) {
+      where.push("host = ?");
+      params.push(opts.host.trim());
+    }
+    const whereSql = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
+
+    const sumCols = `
+      COALESCE(SUM(input_tokens), 0) AS inputTokens,
+      COALESCE(SUM(output_tokens), 0) AS outputTokens,
+      COALESCE(SUM(cache_read_tokens), 0) AS cacheReadTokens,
+      COALESCE(SUM(cache_write_tokens), 0) AS cacheWriteTokens,
+      COALESCE(SUM(reasoning_tokens), 0) AS reasoningTokens,
+      COALESCE(SUM(total_tokens), 0) AS totalTokens,
+      COUNT(*) AS calls
+    `;
+
+    // Execute all aggregation queries inside a single deferred read transaction
+    // so totals, byProvider, byModel, byDay, byProject, and byHost share one
+    // consistent WAL snapshot even while concurrent writes commit.
+    return this.db.transaction(() => {
+      const totals = (this.db
+        .prepare(`SELECT ${sumCols} FROM token_events ${whereSql}`)
+        .get(...params) as TokenTotals | undefined) ?? {
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        reasoningTokens: 0,
+        totalTokens: 0,
+        calls: 0,
+      };
+
+      const byProviderRows = this.db
+        .prepare(
+          `SELECT provider, ${sumCols}
+           FROM token_events ${whereSql}
+           GROUP BY provider
+           ORDER BY totalTokens DESC, provider ASC`,
+        )
+        .all(...params) as Array<TokenTotals & { provider: string }>;
+
+      const byProvider = byProviderRows.map((r) => ({
+        ...r,
+        displayName: providerDisplayName(r.provider),
+      }));
+
+      const byModel = this.db
+        .prepare(
+          `SELECT provider, COALESCE(model, 'unknown') AS model, ${sumCols}
+           FROM token_events ${whereSql}
+           GROUP BY provider, COALESCE(model, 'unknown')
+           ORDER BY totalTokens DESC, model ASC
+           LIMIT 40`,
+        )
+        .all(...params) as Array<TokenTotals & { provider: string; model: string }>;
+
+      // Daily buckets (shifted to caller's local timezone) + per-provider breakdown per day
+      const dayRows = this.db
+        .prepare(
+          `SELECT strftime('%Y-%m-%d', datetime(timestamp, ?)) AS day, ${sumCols}
+           FROM token_events ${whereSql}
+           GROUP BY day
+           ORDER BY day ASC`,
+        )
+        .all(tzMod, ...params) as Array<TokenTotals & { day: string }>;
+
+      const dayProvRows = this.db
+        .prepare(
+          `SELECT strftime('%Y-%m-%d', datetime(timestamp, ?)) AS day, provider,
+                  COALESCE(SUM(total_tokens), 0) AS totalTokens
+           FROM token_events ${whereSql}
+           GROUP BY day, provider`,
+        )
+        .all(tzMod, ...params) as Array<{ day: string; provider: string; totalTokens: number }>;
+
+      const dayProvMap = new Map<string, Record<string, number>>();
+      for (const r of dayProvRows) {
+        let bucket = dayProvMap.get(r.day);
+        if (!bucket) {
+          bucket = {};
+          dayProvMap.set(r.day, bucket);
+        }
+        bucket[r.provider] = r.totalTokens;
+      }
+      const byDay = dayRows
+        .filter((r) => Boolean(r.day))
+        .map((r) => ({
+          ...r,
+          byProvider: dayProvMap.get(r.day) ?? {},
+        }));
+
+      const projectRows = this.db
+        .prepare(
+          `SELECT COALESCE(project, '(unknown)') AS project,
+                  GROUP_CONCAT(DISTINCT provider) AS providersCsv,
+                  ${sumCols}
+           FROM token_events ${whereSql}
+           GROUP BY COALESCE(project, '(unknown)')
+           ORDER BY totalTokens DESC, project ASC
+           LIMIT 25`,
+        )
+        .all(...params) as Array<TokenTotals & { project: string; providersCsv: string | null }>;
+
+      const byProject = projectRows.map(({ providersCsv, ...rest }) => ({
+        ...rest,
+        providers: providersCsv ? providersCsv.split(",").filter(Boolean).sort() : [],
+      }));
+
+      const byHost = this.db
+        .prepare(
+          `SELECT host, MAX(timestamp) AS lastEventAt, ${sumCols}
+           FROM token_events ${whereSql}
+           GROUP BY host
+           ORDER BY totalTokens DESC, host ASC`,
+        )
+        .all(...params) as Array<TokenTotals & { host: string; lastEventAt: string | null }>;
+
+      const allHostsRows = this.db
+        .prepare(`SELECT DISTINCT host FROM token_events ORDER BY host ASC`)
+        .all() as Array<{ host: string }>;
+
+      return {
+        range,
+        since,
+        until,
+        tzOffsetMin,
+        totals,
+        byProvider,
+        byModel,
+        byDay,
+        byProject,
+        byHost,
+        hosts: allHostsRows.map((r) => r.host),
+      };
+    })();
   }
 }

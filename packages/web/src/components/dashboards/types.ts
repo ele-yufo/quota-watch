@@ -1,4 +1,4 @@
-import type { CardData, DaemonStatus, ProviderCategory } from "@/lib/types";
+import type { CardData, DaemonStatus, DashboardTab } from "@/lib/types";
 
 /**
  * Every per-theme dashboard renders the whole page body from this same data +
@@ -9,8 +9,8 @@ export interface DashboardProps {
   daemon: DaemonStatus | null;
   updatedAt: number | null;
   polling: boolean;
-  activeTab: ProviderCategory;
-  onTabChange: (tab: ProviderCategory) => void;
+  activeTab: DashboardTab;
+  onTabChange: (tab: DashboardTab) => void;
   onPollNow: () => void;
   onSelect: (card: CardData) => void;
 }

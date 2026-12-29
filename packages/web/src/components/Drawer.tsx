@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect } from "react";
-import type { CardData, LatestSnapshot } from "@/lib/types";
+import { useEffect, useState } from "react";
+import type { CardData, LatestSnapshot, TokenUsageSummary } from "@/lib/types";
 import { InkBand } from "./InkBand";
 import {
   formatBalance,
+  formatCount,
   formatResetCountdown,
   formatUsage,
   headline,
@@ -73,7 +74,18 @@ interface DrawerProps {
   onClose: () => void;
 }
 
+function todayBucketOf(summary: TokenUsageSummary | null): { totalTokens: number; calls: number } {
+  if (!summary) return { totalTokens: 0, calls: 0 };
+  const anchorMs = Date.parse(summary.until);
+  const d = new Date((Number.isFinite(anchorMs) ? anchorMs : Date.now()) + summary.tzOffsetMin * 60_000);
+  const key = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}`;
+  const hit = summary.byDay.find((b) => b.day === key);
+  return { totalTokens: hit?.totalTokens ?? 0, calls: hit?.calls ?? 0 };
+}
+
 export function Drawer({ card, onClose }: DrawerProps) {
+  const [weekSummary, setWeekSummary] = useState<TokenUsageSummary | null>(null);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
@@ -81,6 +93,33 @@ export function Drawer({ card, onClose }: DrawerProps) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
+
+  useEffect(() => {
+    setWeekSummary(null);
+    if (card.category !== "llm") return;
+    const controller = new AbortController();
+    const tz = -new Date().getTimezoneOffset();
+    const qWeek = new URLSearchParams({
+      range: "7d",
+      provider: card.providerType,
+      tz: String(tz),
+    });
+    void fetch(`/api/tokens?${qWeek}`, { cache: "no-store", signal: controller.signal })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((w) => {
+        if (!controller.signal.aborted) {
+          setWeekSummary(w as TokenUsageSummary | null);
+        }
+      })
+      .catch(() => {
+        /* token ledger is supplemental in the drawer */
+      });
+    return () => {
+      controller.abort();
+    };
+  }, [card.category, card.providerType]);
+
+  const today = todayBucketOf(weekSummary);
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end">
@@ -115,6 +154,58 @@ export function Drawer({ card, onClose }: DrawerProps) {
               ))}
             </div>
           </section>
+
+          {card.category === "llm" && weekSummary && weekSummary.totals.calls > 0 && (
+            <section className="pt-6 border-t border-line">
+              <div className="font-mono text-[10px] tracking-[0.18em] uppercase text-ink-3 mb-4">
+                token burn
+              </div>
+              <div className="grid grid-cols-2 gap-4 pb-4 border-b border-line-soft">
+                <div>
+                  <div className="font-mono text-[9px] tracking-[0.12em] uppercase text-ink-4">
+                    today
+                  </div>
+                  <div className="font-serif font-semibold text-[26px] leading-tight text-ink tnum mt-0.5">
+                    {formatCount(today.totalTokens)}
+                  </div>
+                  <div className="font-mono text-[9px] text-ink-3 tnum">
+                    {today.calls.toLocaleString()} turns
+                  </div>
+                </div>
+                <div>
+                  <div className="font-mono text-[9px] tracking-[0.12em] uppercase text-ink-4">
+                    last 7 days
+                  </div>
+                  <div className="font-serif font-semibold text-[26px] leading-tight text-ink tnum mt-0.5">
+                    {formatCount(weekSummary.totals.totalTokens)}
+                  </div>
+                  <div className="font-mono text-[9px] text-ink-3 tnum">
+                    in {formatCount(weekSummary.totals.inputTokens)} · out{" "}
+                    {formatCount(weekSummary.totals.outputTokens)} · cache{" "}
+                    {formatCount(weekSummary.totals.cacheReadTokens)}
+                  </div>
+                </div>
+              </div>
+              {weekSummary.byModel.length > 0 && (
+                <div className="mt-3 space-y-1.5">
+                  <div className="font-mono text-[9px] tracking-[0.12em] uppercase text-ink-4">
+                    top models (7d)
+                  </div>
+                  {weekSummary.byModel.slice(0, 4).map((m) => (
+                    <div
+                      key={m.model}
+                      className="flex items-baseline justify-between gap-2 font-mono text-[11px]"
+                    >
+                      <span className="text-ink-2 truncate">{m.model}</span>
+                      <span className="text-ink tnum shrink-0">
+                        {formatCount(m.totalTokens)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
         </div>
       </aside>
     </div>

@@ -65,7 +65,7 @@ async function listen(
 /** HTTPS request pinned to the daemon's own CA — Node's fetch can't take a ca option. */
 function api(
   path: string,
-  init?: { method?: string; headers?: Record<string, string> },
+  init?: { method?: string; headers?: Record<string, string>; body?: string },
 ): Promise<{ status: number; json(): Promise<unknown> }> {
   return new Promise((resolve, reject) => {
     const req = https.request(
@@ -86,7 +86,7 @@ function api(
       },
     );
     req.on('error', reject);
-    req.end();
+    req.end(init?.body);
   });
 }
 
@@ -305,5 +305,72 @@ describe('daemon API server', () => {
       headers: { Authorization: 'Bearer secret-token' },
     });
     expect(authed.status).toBe(200);
+  });
+
+  it('POST /tokens/ingest persists remote events and GET /tokens aggregates them', async () => {
+    await listen('secret-token');
+    const authHeaders = {
+      Authorization: 'Bearer secret-token',
+      'Content-Type': 'application/json',
+    };
+    const now = new Date().toISOString();
+
+    const bad = await api('/tokens/ingest', {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ events: [] }),
+    });
+    expect(bad.status).toBe(400);
+
+    const push = await api('/tokens/ingest', {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        host: 'yufo-ministation-01-2080ti',
+        events: [
+          {
+            sourceId: 'claude:m1',
+            provider: 'claude',
+            timestamp: now,
+            model: 'claude-opus-5-6',
+            project: 'quota-watch',
+            inputTokens: 1000,
+            outputTokens: 300,
+            cacheReadTokens: 4000,
+          },
+          {
+            sourceId: 'agy:c1:s1',
+            provider: 'antigravity',
+            timestamp: now,
+            model: 'gemini-4-neon-xhigh',
+            project: 'quota-watch',
+            inputTokens: 500,
+            outputTokens: 200,
+            cacheReadTokens: 2000,
+          },
+        ],
+      }),
+    });
+    expect(push.status).toBe(200);
+    expect(await push.json()).toMatchObject({
+      ok: true,
+      host: '2080TI',
+      accepted: 2,
+      inserted: 2,
+      updated: 0,
+    });
+
+    const summaryRes = await api('/tokens?range=7d&host=2080TI', {
+      headers: { Authorization: 'Bearer secret-token' },
+    });
+    expect(summaryRes.status).toBe(200);
+    const summary = (await summaryRes.json()) as {
+      totals: { totalTokens: number; calls: number };
+      byProvider: Array<{ provider: string; totalTokens: number }>;
+      hosts: string[];
+    };
+    expect(summary.totals).toMatchObject({ totalTokens: 8000, calls: 2 });
+    expect(summary.hosts).toEqual(['2080TI']);
+    expect(summary.byProvider.map((p) => p.provider)).toEqual(['claude', 'antigravity']);
   });
 });

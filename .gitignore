@@ -42,3 +42,5 @@ android/.idea/
 android/captures/
 android/.kotlin/
 .playwright-mcp/
+__pycache__/
+*.pyc
