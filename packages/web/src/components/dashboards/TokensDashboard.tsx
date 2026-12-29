@@ -48,6 +48,7 @@ function buildCalendarSeries(
   byDay: TokenDayBucket[],
   range: TokenRange,
   tzOffsetMin: number,
+  sinceIso: string | null,
   untilIso: string,
 ): TokenDayBucket[] {
   const byKey = new Map(byDay.map((d) => [d.day, d]));
@@ -66,11 +67,19 @@ function buildCalendarSeries(
   const anchorMs = Number.isFinite(parsedUntil) ? parsedUntil : Date.now();
 
   if (range === "7d" || range === "30d") {
-    const count = range === "7d" ? 7 : 30;
+    const endKey = localDateKey(anchorMs, tzOffsetMin);
+    const parsedSince = sinceIso ? Date.parse(sinceIso) : NaN;
+    const startKey = Number.isFinite(parsedSince)
+      ? localDateKey(parsedSince, tzOffsetMin)
+      : localDateKey(anchorMs - (range === "7d" ? 7 : 30) * 86_400_000, tzOffsetMin);
     const out: TokenDayBucket[] = [];
-    for (let i = count - 1; i >= 0; i--) {
-      const key = localDateKey(anchorMs - i * 86_400_000, tzOffsetMin);
+    const [sy, sm, sd] = startKey.split("-").map(Number);
+    let cursorMs = Date.UTC(sy!, sm! - 1, sd!);
+    for (let guard = 0; guard < 40; guard++) {
+      const key = localDateKey(cursorMs, 0);
       out.push(byKey.get(key) ?? emptyDay(key));
+      if (key >= endKey) break;
+      cursorMs += 86_400_000;
     }
     return out;
   }
@@ -314,7 +323,13 @@ export function TokensDashboard() {
 
   const calendarSeries = useMemo(() => {
     if (!summary) return [];
-    return buildCalendarSeries(summary.byDay, summary.range, summary.tzOffsetMin, summary.until);
+    return buildCalendarSeries(
+      summary.byDay,
+      summary.range,
+      summary.tzOffsetMin,
+      summary.since,
+      summary.until,
+    );
   }, [summary]);
 
   const totals = summary?.totals;
@@ -627,6 +642,7 @@ export function TokensDashboard() {
                         <span>
                           in {formatCount(m.inputTokens)} · out {formatCount(m.outputTokens)} · cache{" "}
                           {formatCount(m.cacheReadTokens)}
+                          {m.cacheWriteTokens > 0 ? ` · write ${formatCount(m.cacheWriteTokens)}` : ""}
                         </span>
                         <span>{m.calls.toLocaleString()} turns</span>
                       </div>

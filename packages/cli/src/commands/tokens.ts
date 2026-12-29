@@ -79,10 +79,12 @@ export function tokensCommand(program: Command): void {
           }
 
           const totalInputPool = totals.inputTokens + totals.cacheReadTokens + totals.cacheWriteTokens;
+          const writePart =
+            totals.cacheWriteTokens > 0 ? ` · write ${formatTokens(totals.cacheWriteTokens)}` : '';
           console.log(
             `  Total: ${chalk.bold.cyan(formatTokens(totals.totalTokens))}  ` +
               chalk.dim(
-                `(in ${formatTokens(totals.inputTokens)} · out ${formatTokens(totals.outputTokens)} · cache ${formatTokens(totals.cacheReadTokens)} [${pct(totals.cacheReadTokens, totalInputPool)} hit] · ${totals.calls.toLocaleString()} turns)`,
+                `(in ${formatTokens(totals.inputTokens)} · out ${formatTokens(totals.outputTokens)} · cache ${formatTokens(totals.cacheReadTokens)} [${pct(totals.cacheReadTokens, totalInputPool)} hit]${writePart} · ${totals.calls.toLocaleString()} turns)`,
               ),
           );
 
@@ -95,6 +97,7 @@ export function tokensCommand(program: Command): void {
               chalk.cyan('Input'),
               chalk.cyan('Output'),
               chalk.cyan('Cache Read'),
+              chalk.cyan('Cache Write'),
               chalk.cyan('Turns'),
             ],
             style: { head: [], border: [] },
@@ -107,6 +110,7 @@ export function tokensCommand(program: Command): void {
               formatTokens(row.inputTokens),
               formatTokens(row.outputTokens),
               formatTokens(row.cacheReadTokens),
+              formatTokens(row.cacheWriteTokens),
               row.calls.toLocaleString(),
             ]);
           }
@@ -122,6 +126,7 @@ export function tokensCommand(program: Command): void {
                 chalk.cyan('Input'),
                 chalk.cyan('Output'),
                 chalk.cyan('Cache Read'),
+                chalk.cyan('Cache Write'),
                 chalk.cyan('Turns'),
               ],
               style: { head: [], border: [] },
@@ -134,6 +139,7 @@ export function tokensCommand(program: Command): void {
                 formatTokens(row.inputTokens),
                 formatTokens(row.outputTokens),
                 formatTokens(row.cacheReadTokens),
+                formatTokens(row.cacheWriteTokens),
                 row.calls.toLocaleString(),
               ]);
             }

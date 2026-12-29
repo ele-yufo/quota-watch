@@ -914,7 +914,7 @@ export class QuotaDB {
   upsertTokenEvents(events: TokenEvent[]): { inserted: number; updated: number } {
     if (events.length === 0) return { inserted: 0, updated: 0 };
     const existingStmt = this.db.prepare(
-      `SELECT total_tokens, output_tokens, model, project FROM token_events WHERE source_id = ?`,
+      `SELECT total_tokens, output_tokens, cache_read_tokens, model, project FROM token_events WHERE source_id = ?`,
     );
     const insertStmt = this.db.prepare(
       `INSERT INTO token_events (
@@ -946,6 +946,7 @@ export class QuotaDB {
           | {
               total_tokens: number;
               output_tokens: number;
+              cache_read_tokens: number;
               model: string | null;
               project: string | null;
             }
@@ -968,7 +969,10 @@ export class QuotaDB {
           inserted += 1;
         } else if (
           e.totalTokens > cur.total_tokens ||
-          (e.totalTokens === cur.total_tokens && e.outputTokens > cur.output_tokens)
+          (e.outputTokens > cur.output_tokens && e.totalTokens >= cur.total_tokens * 0.9) ||
+          (e.totalTokens === cur.total_tokens &&
+            e.outputTokens === cur.output_tokens &&
+            e.cacheReadTokens > cur.cache_read_tokens)
         ) {
           updateStmt.run(
             e.host,

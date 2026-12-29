@@ -24,6 +24,7 @@
  *   4. Grok CLI (~/.grok/sessions/**\/usage.json)
  *      Reads per-turn per-model authoritative usage records.
  */
+import Database from "better-sqlite3";
 import {
   accessSync,
   closeSync,
@@ -253,7 +254,11 @@ function posInt(v: unknown): number {
   return typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.round(v) : 0;
 }
 
-/** Resolve local-timezone time window for a query range. */
+/** Resolve time window for a query range.
+ *  - `today`: anchored to caller's local midnight (00:00) through now.
+ *  - `7d` / `30d`: exact rolling 7×24h / 30×24h windows ending at now (matches
+ *    weekly provider quotas and never truncates nearly a full day at 00:05 AM).
+ *  - `all`: unbounded start through now. */
 export function resolveRangeWindow(
   range: TokenRange = "7d",
   tzOffsetMin: number = -new Date().getTimezoneOffset(),
@@ -266,13 +271,17 @@ export function resolveRangeWindow(
   const until = new Date(nowMs).toISOString();
   if (range === "all") return { since: null, until, tzOffsetMin: safeTz };
 
-  const offsetMs = safeTz * 60_000;
-  const localNow = new Date(nowMs + offsetMs);
-  const localMidnightUtcMs =
-    Date.UTC(localNow.getUTCFullYear(), localNow.getUTCMonth(), localNow.getUTCDate()) -
-    offsetMs;
-  const daysBack = range === "today" ? 0 : range === "7d" ? 6 : 29;
-  const since = new Date(localMidnightUtcMs - daysBack * 86_400_000).toISOString();
+  if (range === "today") {
+    const offsetMs = safeTz * 60_000;
+    const localNow = new Date(nowMs + offsetMs);
+    const localMidnightUtcMs =
+      Date.UTC(localNow.getUTCFullYear(), localNow.getUTCMonth(), localNow.getUTCDate()) -
+      offsetMs;
+    return { since: new Date(localMidnightUtcMs).toISOString(), until, tzOffsetMin: safeTz };
+  }
+
+  const windowDays = range === "7d" ? 7 : 30;
+  const since = new Date(nowMs - windowDays * 86_400_000).toISOString();
   return { since, until, tzOffsetMin: safeTz };
 }
 
@@ -305,10 +314,33 @@ export function parseClaudeLine(
   const provider = attributeClaudeLogProvider(model);
   if (!provider) return null;
 
-  const inputTokens = posInt(usage.input_tokens);
-  const outputTokens = posInt(usage.output_tokens);
-  const cacheReadTokens = posInt(usage.cache_read_input_tokens);
-  const cacheWriteTokens = posInt(usage.cache_creation_input_tokens);
+  let inputTokens = posInt(usage.input_tokens);
+  let outputTokens = posInt(usage.output_tokens);
+  let cacheReadTokens = posInt(usage.cache_read_input_tokens);
+  let cacheWriteTokens = posInt(usage.cache_creation_input_tokens);
+
+  // When Claude falls back or compacts server-side, usage.iterations[] holds
+  // every iteration while top-level usage only reflects the final iteration.
+  const iterations = usage.iterations;
+  if (Array.isArray(iterations) && iterations.length > 1) {
+    let itIn = 0;
+    let itOut = 0;
+    let itCr = 0;
+    let itCw = 0;
+    for (const it of iterations) {
+      if (!it || typeof it !== "object") continue;
+      const ir = it as Record<string, unknown>;
+      itIn += posInt(ir.input_tokens);
+      itOut += posInt(ir.output_tokens);
+      itCr += posInt(ir.cache_read_input_tokens);
+      itCw += posInt(ir.cache_creation_input_tokens);
+    }
+    inputTokens = Math.max(inputTokens, itIn);
+    outputTokens = Math.max(outputTokens, itOut);
+    cacheReadTokens = Math.max(cacheReadTokens, itCr);
+    cacheWriteTokens = Math.max(cacheWriteTokens, itCw);
+  }
+
   const outDetails = usage.output_tokens_details as Record<string, unknown> | undefined;
   const reasoningTokens = posInt(outDetails?.thinking_tokens ?? outDetails?.reasoning_tokens);
   const totalTokens = inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens;
@@ -424,6 +456,7 @@ export function parseCodexLine(
 
 export interface AntigravityStreamContext {
   project: string | null;
+  model?: string | null;
 }
 
 /** Extract workspace directory hint from Antigravity step 0 USER_INPUT / SYSTEM_MESSAGE. */
@@ -438,7 +471,7 @@ function extractAntigravityProject(content: unknown): string | null {
   return null;
 }
 
-/** Antigravity transcript.jsonl line → TokenEvent on PLANNER_RESPONSE with token counts. */
+/** Antigravity transcript.jsonl line → TokenEvent on PLANNER_RESPONSE or CHECKPOINT with token counts. */
 export function parseAntigravityLine(
   line: string,
   host: string,
@@ -446,13 +479,13 @@ export function parseAntigravityLine(
   fallbackSourceKey: string,
   ctx: AntigravityStreamContext,
 ): TokenEvent | null {
-  const isPlanner = line.includes('"PLANNER_RESPONSE"');
+  const isBillable = line.includes('"PLANNER_RESPONSE"') || line.includes('"CHECKPOINT"');
   const needsProject =
     !ctx.project &&
     (line.includes("Directory:") ||
       line.includes("Workspaces:") ||
       line.includes("Command Working Directory:"));
-  if (!isPlanner && !needsProject) {
+  if (!isBillable && !needsProject) {
     return null;
   }
   let d: unknown;
@@ -469,9 +502,12 @@ export function parseAntigravityLine(
     if (found) ctx.project = found;
   }
 
-  if (rec.type !== "PLANNER_RESPONSE") return null;
+  if (rec.type !== "PLANNER_RESPONSE" && rec.type !== "CHECKPOINT") return null;
   const timestamp = normalizeIsoTimestamp(rec.created_at);
   if (!timestamp) return null;
+
+  const rawModel = typeof rec.model === "string" && rec.model.trim() ? rec.model.trim() : null;
+  if (rawModel) ctx.model = rawModel;
 
   // Antigravity's input_tokens is already fresh (uncached) input, separate
   // from cache_read_tokens (verified live: cache_read_tokens is often 10-20x input_tokens).
@@ -481,7 +517,7 @@ export function parseAntigravityLine(
   const totalTokens = inputTokens + cacheReadTokens + outputTokens;
   if (totalTokens === 0) return null;
 
-  const model = typeof rec.model === "string" && rec.model.trim() ? rec.model.trim() : null;
+  const model = rawModel ?? ctx.model ?? null;
   const stepIdx = typeof rec.step_index === "number" && Number.isFinite(rec.step_index)
     ? rec.step_index
     : null;
@@ -855,10 +891,341 @@ function codexCanonicalName(filePath: string): string {
 }
 
 function antigravityBrainRoots(home: string): string[] {
-  return [
-    join(home, ".gemini", "antigravity-cli", "brain"),
-    join(home, ".gemini", "antigravity", "brain"),
-  ].filter((r) => existsSync(r));
+  const bases = [
+    join(home, ".gemini", "antigravity-cli"),
+    join(home, ".gemini", "antigravity"),
+  ];
+  const roots: string[] = [];
+  for (const base of bases) {
+    const brain = join(base, "brain");
+    if (existsSync(brain)) roots.push(brain);
+    const gcArchive = join(base, "gc-archive");
+    if (existsSync(gcArchive)) {
+      let runs: string[] = [];
+      try {
+        runs = readdirSync(gcArchive);
+      } catch {
+        runs = [];
+      }
+      for (const run of runs) {
+        const archivedBrain = join(gcArchive, run, "brain");
+        if (existsSync(archivedBrain)) roots.push(archivedBrain);
+      }
+    }
+  }
+  return roots;
+}
+
+function normalizeWorkspaceUri(raw: string): string | null {
+  let cleaned = raw.trim();
+  if (!cleaned) return null;
+  if (cleaned.startsWith("file://")) {
+    cleaned = cleaned.slice("file://".length);
+    try {
+      cleaned = decodeURIComponent(cleaned);
+    } catch {
+      /* keep raw */
+    }
+    // Windows file:///C:/... → C:/...
+    if (/^\/[A-Za-z]:\//.test(cleaned)) cleaned = cleaned.slice(1);
+  }
+  return normalizeProjectName(cleaned);
+}
+
+/** Load conversation_id → project name map from Antigravity conversation_summaries.db
+ *  (covers CLI + Desktop IDE + parent-inherited subagent conversations). */
+function loadAntigravityProjects(home: string): Map<string, string> {
+  const direct = new Map<string, string>();
+  const parents = new Map<string, string>();
+  const dbPaths = [
+    join(home, ".gemini", "antigravity-cli", "conversation_summaries.db"),
+    join(home, ".gemini", "antigravity", "conversation_summaries.db"),
+  ];
+  for (const dbPath of dbPaths) {
+    if (!existsSync(dbPath)) continue;
+    let ext: Database.Database | null = null;
+    try {
+      ext = new Database(dbPath, { readonly: true, fileMustExist: true });
+      ext.pragma("busy_timeout = 500");
+      const cols = new Set(
+        (ext.pragma("table_info(conversation_summaries)") as Array<{ name: string }>).map((c) => c.name),
+      );
+      if (!cols.has("conversation_id") || !cols.has("workspace_uris")) continue;
+      const hasParent = cols.has("parent_conversation_id");
+      const hasSpawner = cols.has("spawner_conversation_id");
+      const sql = `SELECT conversation_id, workspace_uris${hasParent ? ", parent_conversation_id" : ", NULL AS parent_conversation_id"}${hasSpawner ? ", spawner_conversation_id" : ", NULL AS spawner_conversation_id"} FROM conversation_summaries`;
+      const rows = ext.prepare(sql).all() as Array<{
+        conversation_id: string;
+        workspace_uris: string | null;
+        parent_conversation_id: string | null;
+        spawner_conversation_id: string | null;
+      }>;
+      for (const r of rows) {
+        if (!r.conversation_id) continue;
+        const p = r.parent_conversation_id?.trim() || r.spawner_conversation_id?.trim() || "";
+        if (p && !parents.has(r.conversation_id)) parents.set(r.conversation_id, p);
+        if (r.workspace_uris && !direct.has(r.conversation_id)) {
+          try {
+            const arr = JSON.parse(r.workspace_uris);
+            if (Array.isArray(arr)) {
+              for (const item of arr) {
+                if (typeof item === "string") {
+                  const proj = normalizeWorkspaceUri(item);
+                  if (proj) {
+                    direct.set(r.conversation_id, proj);
+                    break;
+                  }
+                }
+              }
+            }
+          } catch {
+            /* ignore malformed JSON */
+          }
+        }
+      }
+    } catch {
+      /* best-effort external DB lookup */
+    } finally {
+      try {
+        ext?.close();
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  const resolved = new Map<string, string>(direct);
+  for (const cid of parents.keys()) {
+    if (resolved.has(cid)) continue;
+    let cur: string | undefined = cid;
+    for (let depth = 0; depth < 6 && cur; depth++) {
+      const hit = direct.get(cur);
+      if (hit) {
+        resolved.set(cid, hit);
+        break;
+      }
+      cur = parents.get(cur);
+    }
+  }
+  return resolved;
+}
+
+/** Attribute a ZCode `model_usage` row to its canonical quota-watch provider. */
+function attributeZcodeProvider(modelId: string | null, providerId: string | null): string | null {
+  const m = (modelId ?? "").trim().toLowerCase();
+  if (m === "<synthetic>" || m.startsWith("<")) return null;
+  // Strip optional vendor prefix (e.g. "zhipu/glm-5.4") when matching known model families,
+  // while preserving "deepseek/..." -> commandcode.
+  const bare = m.includes("/") ? m.slice(m.lastIndexOf("/") + 1) : m;
+  if (bare.startsWith("glm-") || bare.startsWith("chatglm")) return "glm-cn";
+  if (bare.startsWith("k3.") || bare.startsWith("k2.") || bare.startsWith("kimi-") || bare.startsWith("moonshot")) {
+    return "kimi";
+  }
+  if (m.startsWith("deepseek/")) return "commandcode";
+  if (bare.startsWith("deepseek-") || bare === "deepseek") return "opencode-go";
+  if (bare.startsWith("muse-") || bare.startsWith("minimax") || bare.startsWith("mimo")) return "opencode-go";
+  if (bare.startsWith("claude-") || bare.startsWith("claude_")) return "claude";
+  if (bare.startsWith("grok-")) return "grok";
+  if (bare.startsWith("gemini-")) return "antigravity";
+  if (bare.startsWith("gpt-") || bare.startsWith("o1") || bare.startsWith("o3") || bare.startsWith("o4")) {
+    return "codex";
+  }
+  if (bare.startsWith("qwen")) return "qwen";
+
+  const p = (providerId ?? "").trim().toLowerCase();
+  if (p.includes("bigmodel") || p.includes("zhipu") || p.includes("glm")) return "glm-cn";
+  if (p.includes("kimi") || p.includes("moonshot")) return "kimi";
+  if (p.includes("commandcode")) return "commandcode";
+  if (p.includes("opencode")) return "opencode-go";
+  if (p.includes("openai") || p.includes("codex")) return "codex";
+  if (p.includes("grok") || p.includes("xai")) return "grok";
+  if (p.includes("google") || p.includes("gemini") || p.includes("antigravity")) return "antigravity";
+  if (p.includes("openrouter")) return "openrouter";
+  if (p.includes("anthropic")) return "claude";
+  if (m.includes("/")) return "openrouter";
+  return "glm-cn";
+}
+
+interface ZcodeUsageRow {
+  rowid: number;
+  id: string;
+  provider_id: string | null;
+  model_id: string | null;
+  status: string | null;
+  started_at: number | null;
+  completed_at: number | null;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  reasoning_tokens: number | null;
+  cache_read_input_tokens: number | null;
+  cache_creation_input_tokens: number | null;
+  computed_total_tokens: number | null;
+  directory: string | null;
+}
+
+/** Read new rows from `~/.zcode/cli/db/db.sqlite` (`model_usage` JOIN `session`). */
+function scanZcodeSqlite(
+  home: string,
+  host: string,
+  db: QuotaDB,
+  pushEvent: (ev: TokenEvent | null) => void,
+  flush: () => void,
+): { scanned: number; skipped: number } {
+  const zcodeDbPath = join(home, ".zcode", "cli", "db", "db.sqlite");
+  if (!existsSync(zcodeDbPath)) return { scanned: 0, skipped: 0 };
+  let st;
+  try {
+    st = statSync(zcodeDbPath);
+  } catch {
+    return { scanned: 0, skipped: 0 };
+  }
+  // Include WAL mtime & size in the change fingerprint so uncheckpointed WAL writes aren't missed.
+  let mtimeMs = st.mtimeMs;
+  let totalSize = st.size;
+  const walPath = `${zcodeDbPath}-wal`;
+  try {
+    if (existsSync(walPath)) {
+      const wst = statSync(walPath);
+      mtimeMs = Math.max(mtimeMs, wst.mtimeMs);
+      totalSize += wst.size;
+    }
+  } catch {
+    /* ignore */
+  }
+
+  const prev = db.getTokenIngestState(zcodeDbPath);
+  if (prev && prev.mtimeMs === mtimeMs && prev.fileSize === totalSize) {
+    return { scanned: 0, skipped: 1 };
+  }
+
+  let rows: ZcodeUsageRow[] | null = null;
+  let startRowId = 0;
+  let ext: Database.Database | null = null;
+  try {
+    ext = new Database(zcodeDbPath, { readonly: true, fileMustExist: true });
+    ext.pragma("busy_timeout = 500");
+    const maxRow = ext.prepare(`SELECT COALESCE(MAX(rowid), 0) AS mx FROM model_usage`).get() as
+      | { mx: number }
+      | undefined;
+    const maxRowId = maxRow?.mx ?? 0;
+    startRowId = prev && maxRowId >= prev.offset ? prev.offset : 0;
+
+    rows = ext
+      .prepare(
+        `SELECT m.rowid AS rowid, m.id, m.provider_id, m.model_id, m.status,
+                m.started_at, m.completed_at, m.input_tokens, m.output_tokens,
+                m.reasoning_tokens, m.cache_read_input_tokens,
+                m.cache_creation_input_tokens, m.computed_total_tokens,
+                s.directory
+         FROM model_usage m
+         LEFT JOIN session s ON s.id = m.session_id
+         WHERE m.rowid > ?
+         ORDER BY m.rowid ASC`,
+      )
+      .all(startRowId) as ZcodeUsageRow[];
+  } catch {
+    return { scanned: 0, skipped: 0 };
+  } finally {
+    try {
+      ext?.close();
+    } catch {
+      /* ignore */
+    }
+  }
+
+  // Emit & flush OUTSIDE the external DB try/catch so QuotaDB write errors
+  // propagate cleanly and ZCode's DB is never held open across QuotaDB writes.
+  let committedRowId = startRowId;
+  let sawInFlight = false;
+  const nowMs = Date.now();
+  for (const r of rows) {
+    const rawIn = posInt(r.input_tokens);
+    const out = posInt(r.output_tokens);
+    const rawCr = posInt(r.cache_read_input_tokens);
+    const rawCw = posInt(r.cache_creation_input_tokens);
+    const reasoning = posInt(r.reasoning_tokens);
+    const computed = posInt(r.computed_total_tokens);
+    const rawTs = r.completed_at || r.started_at;
+    const rawMs = typeof rawTs === "number" && Number.isFinite(rawTs) && rawTs > 0
+      ? (rawTs < 1e11 ? rawTs * 1000 : rawTs)
+      : null;
+    const tsMs =
+      rawMs !== null && rawMs > 946_684_800_000 && rawMs < 4_102_444_800_000
+        ? rawMs
+        : null;
+
+    // Don't advance bookmark past a recent (<30m) in-flight row;
+    // abandoned older rows won't finish and must not cause perpetual rescans.
+    const normStatus = (r.status ?? "").trim().toLowerCase();
+    const isTerminal =
+      normStatus === "completed" ||
+      normStatus === "error" ||
+      normStatus === "cancelled" ||
+      normStatus === "canceled" ||
+      normStatus === "failed";
+    if (
+      !r.completed_at &&
+      !isTerminal &&
+      tsMs !== null &&
+      nowMs - tsMs < 30 * 60_000
+    ) {
+      sawInFlight = true;
+      continue;
+    }
+
+    const model = typeof r.model_id === "string" && r.model_id.trim() ? r.model_id.trim() : null;
+    const provider = attributeZcodeProvider(model, r.provider_id);
+
+    // ZCode records OpenAI semantics (input_tokens includes cache_read) when
+    // computed_total_tokens == input_tokens + output_tokens AND rawIn >= rawCr + rawCw;
+    // requiring rawIn >= rawCr + rawCw prevents clamping Anthropic cache tokens.
+    const isOpenAiSemantics =
+      rawIn >= rawCr + rawCw &&
+      ((computed > 0 && computed === rawIn + out) ||
+        (computed === 0 && provider !== "claude"));
+    let inputTokens: number;
+    let cacheReadTokens: number;
+    let cacheWriteTokens: number;
+    if (isOpenAiSemantics) {
+      cacheReadTokens = Math.min(rawCr, rawIn);
+      cacheWriteTokens = Math.min(rawCw, Math.max(0, rawIn - cacheReadTokens));
+      inputTokens = Math.max(0, rawIn - cacheReadTokens - cacheWriteTokens);
+    } else {
+      inputTokens = rawIn;
+      cacheReadTokens = rawCr;
+      cacheWriteTokens = rawCw;
+    }
+    const totalTokens = inputTokens + out + cacheReadTokens + cacheWriteTokens;
+    const timestamp = tsMs ? new Date(tsMs).toISOString() : null;
+
+    if (totalTokens > 0 && timestamp && provider && r.id) {
+      pushEvent({
+        sourceId: `${host}:zcode:${r.id}`,
+        host,
+        provider,
+        timestamp,
+        model,
+        project: normalizeProjectName(r.directory),
+        inputTokens,
+        outputTokens: out,
+        cacheReadTokens,
+        cacheWriteTokens,
+        reasoningTokens: reasoning,
+        totalTokens,
+      });
+    }
+    if (!sawInFlight) committedRowId = r.rowid;
+  }
+
+  flush();
+  db.setTokenIngestState({
+    filePath: zcodeDbPath,
+    offset: committedRowId,
+    mtimeMs: sawInFlight ? 0 : mtimeMs,
+    fileSize: totalSize,
+    meta: {},
+  });
+  return { scanned: 1, skipped: 0 };
 }
 
 function walkFiles(
@@ -1034,8 +1401,8 @@ async function readNewLinesChunkedAsync(
 
 /** Decode fallback project from ~/.claude/projects/<encoded-dir>/... when cwd missing. */
 function claudeFallbackProject(projectsRoot: string, filePath: string): string | null {
-  const rel = filePath.slice(projectsRoot.length).replace(/^\/+/, "");
-  const topDir = rel.split("/")[0];
+  const rel = filePath.slice(projectsRoot.length).replace(/^[/\\]+/, "");
+  const topDir = rel.split(/[/\\]/)[0];
   if (!topDir) return null;
   // Encoded dirs look like "-Users-yufo-Projects-quota-watch"
   const parts = topDir.replace(/^-+/, "").split("-").filter(Boolean);
@@ -1095,7 +1462,7 @@ export function ingestLocalTokenLogs(
     filesScanned += 1;
     const startOffset = prev && st.size >= prev.offset ? prev.offset : 0;
     const fallbackProj = claudeFallbackProject(claudeRoot, filePath);
-    const relKey = filePath.slice(claudeRoot.length).replace(/^\/+/, "");
+    const relKey = filePath.slice(claudeRoot.length).replace(/^[/\\]+/, "");
     const nextOffset = readNewLinesChunked(filePath, startOffset, st.size, (line, off) => {
       pushEvent(parseClaudeLine(line, host, `claude-f:${relKey}:${off}`, fallbackProj));
     });
@@ -1170,7 +1537,8 @@ export function ingestLocalTokenLogs(
     });
   }
 
-  // 3. Antigravity (CLI ~/.gemini/antigravity-cli/brain + Desktop ~/.gemini/antigravity/brain)
+  // 3. Antigravity (CLI + Desktop IDE + gc-archive)
+  const agyProjects = loadAntigravityProjects(home);
   for (const agyRoot of antigravityBrainRoots(home)) {
     let convDirs: string[] = [];
     try {
@@ -1188,22 +1556,29 @@ export function ingestLocalTokenLogs(
         continue;
       }
       const prev = db.getTokenIngestState(filePath);
-      if (prev && prev.mtimeMs === st.mtimeMs && prev.fileSize === st.size) {
+      const summaryProj = agyProjects.get(convId) ?? null;
+      const needsBackfill =
+        !prev ||
+        prev.meta.v !== "2" ||
+        (!prev.meta.project && Boolean(summaryProj));
+      if (!needsBackfill && prev.mtimeMs === st.mtimeMs && prev.fileSize === st.size) {
         filesSkipped += 1;
         continue;
       }
       filesScanned += 1;
-      const reset = !prev || st.size < prev.offset;
+      const reset = needsBackfill || st.size < prev.offset;
       const startOffset = reset ? 0 : prev.offset;
       const ctx: AntigravityStreamContext = {
-        project: reset ? null : (prev.meta.project ?? null),
+        project: (reset ? null : (prev.meta.project ?? null)) ?? summaryProj,
+        model: reset ? null : (prev.meta.model ?? null),
       };
       const nextOffset = readNewLinesChunked(filePath, startOffset, st.size, (line, off) => {
         pushEvent(parseAntigravityLine(line, host, convId, `agy:${convId}:o${off}`, ctx));
       });
       flush();
-      const meta: Record<string, string> = {};
+      const meta: Record<string, string> = { v: "2" };
       if (ctx.project) meta.project = ctx.project;
+      if (ctx.model) meta.model = ctx.model;
       db.setTokenIngestState({
         filePath,
         offset: nextOffset,
@@ -1253,6 +1628,11 @@ export function ingestLocalTokenLogs(
       meta: {},
     });
   }
+
+  // 5. ZCode CLI (~/.zcode/cli/db/db.sqlite model_usage)
+  const zc = scanZcodeSqlite(home, host, db, pushEvent, flush);
+  filesScanned += zc.scanned;
+  filesSkipped += zc.skipped;
 
   flush();
   return { host, filesScanned, filesSkipped, eventsParsed, inserted, updated };
@@ -1308,7 +1688,7 @@ export async function ingestLocalTokenLogsAsync(
     filesScanned += 1;
     const startOffset = prev && st.size >= prev.offset ? prev.offset : 0;
     const fallbackProj = claudeFallbackProject(claudeRoot, filePath);
-    const relKey = filePath.slice(claudeRoot.length).replace(/^\/+/, "");
+    const relKey = filePath.slice(claudeRoot.length).replace(/^[/\\]+/, "");
     const nextOffset = await readNewLinesChunkedAsync(filePath, startOffset, st.size, (line, off) => {
       pushEvent(parseClaudeLine(line, host, `claude-f:${relKey}:${off}`, fallbackProj));
     });
@@ -1384,7 +1764,8 @@ export async function ingestLocalTokenLogsAsync(
     await yieldTick();
   }
 
-  // 3. Antigravity (CLI + Desktop IDE)
+  // 3. Antigravity (CLI + Desktop IDE + gc-archive)
+  const agyProjects = loadAntigravityProjects(home);
   for (const agyRoot of antigravityBrainRoots(home)) {
     let convDirs: string[] = [];
     try {
@@ -1402,22 +1783,29 @@ export async function ingestLocalTokenLogsAsync(
         continue;
       }
       const prev = db.getTokenIngestState(filePath);
-      if (prev && prev.mtimeMs === st.mtimeMs && prev.fileSize === st.size) {
+      const summaryProj = agyProjects.get(convId) ?? null;
+      const needsBackfill =
+        !prev ||
+        prev.meta.v !== "2" ||
+        (!prev.meta.project && Boolean(summaryProj));
+      if (!needsBackfill && prev.mtimeMs === st.mtimeMs && prev.fileSize === st.size) {
         filesSkipped += 1;
         continue;
       }
       filesScanned += 1;
-      const reset = !prev || st.size < prev.offset;
+      const reset = needsBackfill || st.size < prev.offset;
       const startOffset = reset ? 0 : prev.offset;
       const ctx: AntigravityStreamContext = {
-        project: reset ? null : (prev.meta.project ?? null),
+        project: (reset ? null : (prev.meta.project ?? null)) ?? summaryProj,
+        model: reset ? null : (prev.meta.model ?? null),
       };
       const nextOffset = await readNewLinesChunkedAsync(filePath, startOffset, st.size, (line, off) => {
         pushEvent(parseAntigravityLine(line, host, convId, `agy:${convId}:o${off}`, ctx));
       });
       flush();
-      const meta: Record<string, string> = {};
+      const meta: Record<string, string> = { v: "2" };
       if (ctx.project) meta.project = ctx.project;
+      if (ctx.model) meta.model = ctx.model;
       db.setTokenIngestState({
         filePath,
         offset: nextOffset,
@@ -1464,6 +1852,11 @@ export async function ingestLocalTokenLogsAsync(
     });
     await yieldTick();
   }
+
+  // 5. ZCode CLI (~/.zcode/cli/db/db.sqlite model_usage)
+  const zc = scanZcodeSqlite(home, host, db, pushEvent, flush);
+  filesScanned += zc.scanned;
+  filesSkipped += zc.skipped;
 
   flush();
   return { host, filesScanned, filesSkipped, eventsParsed, inserted, updated };

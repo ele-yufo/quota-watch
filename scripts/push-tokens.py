@@ -30,6 +30,7 @@ import os
 import re
 import shutil
 import socket
+import sqlite3
 import ssl
 import subprocess
 import sys
@@ -183,6 +184,20 @@ def parse_claude_line(
     out = pos_int(usage.get("output_tokens"))
     cr = pos_int(usage.get("cache_read_input_tokens"))
     cw = pos_int(usage.get("cache_creation_input_tokens"))
+    iters = usage.get("iterations")
+    if isinstance(iters, list) and len(iters) > 1:
+        it_in = it_out = it_cr = it_cw = 0
+        for it in iters:
+            if not isinstance(it, dict):
+                continue
+            it_in += pos_int(it.get("input_tokens"))
+            it_out += pos_int(it.get("output_tokens"))
+            it_cr += pos_int(it.get("cache_read_input_tokens"))
+            it_cw += pos_int(it.get("cache_creation_input_tokens"))
+        inp = max(inp, it_in)
+        out = max(out, it_out)
+        cr = max(cr, it_cr)
+        cw = max(cw, it_cw)
     od = usage.get("output_tokens_details")
     reasoning = 0
     if isinstance(od, dict):
@@ -298,11 +313,11 @@ def extract_agy_project(content: Any) -> str | None:
 def parse_agy_line(
     line: str, host: str, conv_id: str, fallback_key: str, ctx: dict[str, str | None]
 ) -> dict[str, Any] | None:
-    is_planner = '"PLANNER_RESPONSE"' in line
+    is_billable = '"PLANNER_RESPONSE"' in line or '"CHECKPOINT"' in line
     needs_project = (not ctx.get("project")) and (
         "Directory:" in line or "Workspaces:" in line or "Command Working Directory:" in line
     )
-    if not is_planner and not needs_project:
+    if not is_billable and not needs_project:
         return None
     try:
         rec = json.loads(line)
@@ -314,19 +329,22 @@ def parse_agy_line(
         proj = extract_agy_project(rec["content"])
         if proj:
             ctx["project"] = proj
-    if rec.get("type") != "PLANNER_RESPONSE":
+    if rec.get("type") not in ("PLANNER_RESPONSE", "CHECKPOINT"):
         return None
     ts = normalize_iso(rec.get("created_at"))
     if not ts:
         return None
+    raw_model = rec.get("model")
+    explicit_model = raw_model.strip() if isinstance(raw_model, str) and raw_model.strip() else None
+    if explicit_model:
+        ctx["model"] = explicit_model
     inp = pos_int(rec.get("input_tokens"))
     cr = pos_int(rec.get("cache_read_tokens"))
     out = pos_int(rec.get("output_tokens"))
     total = inp + cr + out
     if total == 0:
         return None
-    raw_model = rec.get("model")
-    model = raw_model.strip() if isinstance(raw_model, str) and raw_model.strip() else None
+    model = explicit_model or ctx.get("model")
     step_idx = rec.get("step_index")
     source_id = (
         f"{host}:agy:{conv_id}:s{int(step_idx)}"
@@ -347,6 +365,146 @@ def parse_agy_line(
         "reasoningTokens": 0,
         "totalTokens": total,
     }
+
+
+def agy_brain_roots(home: Path) -> list[Path]:
+    roots: list[Path] = []
+    for base in (home / ".gemini" / "antigravity-cli", home / ".gemini" / "antigravity"):
+        brain = base / "brain"
+        if brain.is_dir():
+            roots.append(brain)
+        gc_archive = base / "gc-archive"
+        if gc_archive.is_dir():
+            try:
+                for run_dir in gc_archive.iterdir():
+                    arch_brain = run_dir / "brain"
+                    if arch_brain.is_dir():
+                        roots.append(arch_brain)
+            except OSError:
+                pass
+    return roots
+
+
+def normalize_workspace_uri(raw: str) -> str | None:
+    cleaned = raw.strip()
+    if not cleaned:
+        return None
+    if cleaned.startswith("file://"):
+        cleaned = urllib.parse.unquote(cleaned[len("file://") :])
+        if re.match(r"^/[A-Za-z]:/", cleaned):
+            cleaned = cleaned[1:]
+    return normalize_project(cleaned)
+
+
+def load_agy_projects(home: Path) -> dict[str, str]:
+    direct: dict[str, str] = {}
+    parents: dict[str, str] = {}
+    for base in (home / ".gemini" / "antigravity-cli", home / ".gemini" / "antigravity"):
+        db_path = base / "conversation_summaries.db"
+        if not db_path.is_file():
+            continue
+        con: sqlite3.Connection | None = None
+        try:
+            con = sqlite3.connect(f"file:{urllib.parse.quote(str(db_path))}?mode=ro", uri=True, timeout=2.0)
+            cols = {r[1] for r in con.execute("PRAGMA table_info(conversation_summaries)").fetchall()}
+            if "conversation_id" not in cols or "workspace_uris" not in cols:
+                continue
+            p_col = "parent_conversation_id" if "parent_conversation_id" in cols else "NULL"
+            s_col = "spawner_conversation_id" if "spawner_conversation_id" in cols else "NULL"
+            for cid, uris, pid, spid in con.execute(
+                f"SELECT conversation_id, workspace_uris, {p_col}, {s_col} FROM conversation_summaries"
+            ):
+                if not cid:
+                    continue
+                pid_s = pid.strip() if isinstance(pid, str) else ""
+                spid_s = spid.strip() if isinstance(spid, str) else ""
+                parent = pid_s or spid_s
+                if parent and cid not in parents:
+                    parents[cid] = parent
+                if isinstance(uris, str) and uris and cid not in direct:
+                    try:
+                        arr = json.loads(uris)
+                        if isinstance(arr, list):
+                            for item in arr:
+                                if isinstance(item, str):
+                                    proj = normalize_workspace_uri(item)
+                                    if proj:
+                                        direct[cid] = proj
+                                        break
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+        finally:
+            if con is not None:
+                try:
+                    con.close()
+                except Exception:
+                    pass
+
+    resolved = dict(direct)
+    for cid in parents:
+        if cid in resolved:
+            continue
+        cur: str | None = cid
+        for _ in range(6):
+            if not cur:
+                break
+            if cur in direct:
+                resolved[cid] = direct[cur]
+                break
+            cur = parents.get(cur)
+    return resolved
+
+
+def attribute_zcode_provider(model_id: str | None, provider_id: str | None) -> str | None:
+    m = (model_id or "").strip().lower()
+    if m == "<synthetic>" or m.startswith("<"):
+        return None
+    bare = m.rsplit("/", 1)[-1] if "/" in m else m
+    if bare.startswith(("glm-", "chatglm")):
+        return "glm-cn"
+    if bare.startswith(("k3.", "k2.", "kimi-", "moonshot")):
+        return "kimi"
+    if m.startswith("deepseek/"):
+        return "commandcode"
+    if bare.startswith("deepseek-") or bare == "deepseek":
+        return "opencode-go"
+    if bare.startswith(("muse-", "minimax", "mimo")):
+        return "opencode-go"
+    if bare.startswith(("claude-", "claude_")):
+        return "claude"
+    if bare.startswith("grok-"):
+        return "grok"
+    if bare.startswith("gemini-"):
+        return "antigravity"
+    if bare.startswith(("gpt-", "o1", "o3", "o4")):
+        return "codex"
+    if bare.startswith("qwen"):
+        return "qwen"
+
+    p = (provider_id or "").strip().lower()
+    if "bigmodel" in p or "zhipu" in p or "glm" in p:
+        return "glm-cn"
+    if "kimi" in p or "moonshot" in p:
+        return "kimi"
+    if "commandcode" in p:
+        return "commandcode"
+    if "opencode" in p:
+        return "opencode-go"
+    if "openai" in p or "codex" in p:
+        return "codex"
+    if "grok" in p or "xai" in p:
+        return "grok"
+    if "google" in p or "gemini" in p or "antigravity" in p:
+        return "antigravity"
+    if "openrouter" in p:
+        return "openrouter"
+    if "anthropic" in p:
+        return "claude"
+    if "/" in m:
+        return "openrouter"
+    return "glm-cn"
 
 
 def parse_grok_usage_file(raw: str, host: str, file_path: Path) -> list[dict[str, Any]] | None:
@@ -926,14 +1084,14 @@ def collect_and_push(
         if len(pending_events) >= BATCH_SIZE:
             flush_pending()
 
-    # 3. Antigravity transcripts (CLI + Desktop IDE)
-    for agy_root in (
-        home / ".gemini" / "antigravity-cli" / "brain",
-        home / ".gemini" / "antigravity" / "brain",
-    ):
-        if not agy_root.exists():
+    # 3. Antigravity transcripts (CLI + Desktop IDE + gc-archive)
+    agy_projects = load_agy_projects(home)
+    for agy_root in agy_brain_roots(home):
+        try:
+            conv_dirs = list(agy_root.iterdir())
+        except OSError:
             continue
-        for conv_dir in agy_root.iterdir():
+        for conv_dir in conv_dirs:
             if not conv_dir.is_dir():
                 continue
             fp = conv_dir / ".system_generated" / "logs" / "transcript.jsonl"
@@ -946,14 +1104,24 @@ def collect_and_push(
             key = str(fp)
             prev = state.get(key)
             mtime_ms = st.st_mtime_ns / 1e6
-            if prev and prev.get("mtimeMs") == mtime_ms and prev.get("fileSize") == st.st_size:
+            conv_id = conv_dir.name
+            summary_proj = agy_projects.get(conv_id)
+            prev_meta_raw = (prev.get("meta") or {}) if prev else {}
+            needs_backfill = (
+                not prev
+                or prev_meta_raw.get("v") != "2"
+                or (not prev_meta_raw.get("project") and bool(summary_proj))
+            )
+            if not needs_backfill and prev.get("mtimeMs") == mtime_ms and prev.get("fileSize") == st.st_size:
                 continue
             files_scanned += 1
-            reset = not prev or st.st_size < prev.get("offset", 0)
+            reset = needs_backfill or st.st_size < prev.get("offset", 0)
             start = 0 if reset else prev["offset"]
-            prev_meta = {} if reset else (prev.get("meta") or {})
-            ctx = {"project": prev_meta.get("project")}
-            conv_id = conv_dir.name
+            prev_meta = {} if reset else prev_meta_raw
+            ctx = {
+                "project": prev_meta.get("project") or summary_proj,
+                "model": prev_meta.get("model"),
+            }
 
             def on_agy_line(off: int, line: str) -> None:
                 ev = parse_agy_line(line, host, conv_id, f"agy:{conv_id}:o{off}", ctx)
@@ -961,12 +1129,16 @@ def collect_and_push(
                     pending_events.append(ev)
 
             next_off = read_new_lines_chunked(fp, start, st.st_size, on_agy_line)
-            meta = {k: v for k, v in ctx.items() if v}
+            meta: dict[str, str] = {"v": "2"}
+            if ctx.get("project"):
+                meta["project"] = ctx["project"]  # type: ignore[assignment]
+            if ctx.get("model"):
+                meta["model"] = ctx["model"]  # type: ignore[assignment]
             pending_bookmarks[key] = {
                 "offset": next_off,
                 "mtimeMs": mtime_ms,
                 "fileSize": st.st_size,
-                **({"meta": meta} if meta else {}),
+                "meta": meta,
             }
             if len(pending_events) >= BATCH_SIZE:
                 flush_pending()
@@ -996,6 +1168,163 @@ def collect_and_push(
         pending_bookmarks[key] = {"offset": st.st_size, "mtimeMs": mtime_ms, "fileSize": st.st_size}
         if len(pending_events) >= BATCH_SIZE:
             flush_pending()
+
+    # 5. ZCode CLI (~/.zcode/cli/db/db.sqlite model_usage)
+    zcode_db = home / ".zcode" / "cli" / "db" / "db.sqlite"
+    if zcode_db.is_file():
+        zcode_stat: tuple[str, float, int, dict[str, Any] | None] | None = None
+        try:
+            st = zcode_db.stat()
+            mtime_ms = st.st_mtime_ns / 1e6
+            total_size = st.st_size
+            wal = Path(f"{zcode_db}-wal")
+            if wal.is_file():
+                wst = wal.stat()
+                mtime_ms = max(mtime_ms, wst.st_mtime_ns / 1e6)
+                total_size += wst.st_size
+            key = str(zcode_db)
+            prev = state.get(key)
+            if not (prev and prev.get("mtimeMs") == mtime_ms and prev.get("fileSize") == total_size):
+                zcode_stat = (key, mtime_ms, total_size, prev)
+        except OSError:
+            zcode_stat = None
+
+        if zcode_stat is not None:
+            key, mtime_ms, total_size, prev = zcode_stat
+            zcode_rows: list[tuple[Any, ...]] | None = None
+            start_rowid = 0
+            con: sqlite3.Connection | None = None
+            try:
+                con = sqlite3.connect(
+                    f"file:{urllib.parse.quote(str(zcode_db))}?mode=ro",
+                    uri=True,
+                    timeout=3.0,
+                )
+                max_row = con.execute("SELECT COALESCE(MAX(rowid), 0) FROM model_usage").fetchone()[0] or 0
+                prev_off = int(prev.get("offset", 0)) if prev else 0
+                start_rowid = prev_off if max_row >= prev_off else 0
+                zcode_rows = con.execute(
+                    """SELECT m.rowid, m.id, m.provider_id, m.model_id, m.status,
+                              m.started_at, m.completed_at, m.input_tokens, m.output_tokens,
+                              m.reasoning_tokens, m.cache_read_input_tokens,
+                              m.cache_creation_input_tokens, m.computed_total_tokens,
+                              s.directory
+                       FROM model_usage m
+                       LEFT JOIN session s ON s.id = m.session_id
+                       WHERE m.rowid > ?
+                       ORDER BY m.rowid ASC""",
+                    (start_rowid,),
+                ).fetchall()
+            except sqlite3.Error:
+                zcode_rows = None
+            finally:
+                if con is not None:
+                    try:
+                        con.close()
+                    except Exception:
+                        pass
+
+            # Emit & flush OUTSIDE the SQLite try/except so network/TLS errors propagate
+            # cleanly and ZCode's DB connection is never held across HTTPS round-trips.
+            if zcode_rows is not None:
+                files_scanned += 1
+                committed_rowid = start_rowid
+                saw_in_flight = False
+                now_sec = datetime.datetime.now(tz=datetime.timezone.utc).timestamp()
+                for (
+                    rowid,
+                    rid,
+                    provider_id,
+                    model_id,
+                    status,
+                    started_at,
+                    completed_at,
+                    raw_in_v,
+                    raw_out_v,
+                    raw_reas_v,
+                    raw_cr_v,
+                    raw_cw_v,
+                    raw_comp_v,
+                    directory,
+                ) in zcode_rows:
+                    raw_in = pos_int(raw_in_v)
+                    out = pos_int(raw_out_v)
+                    raw_cr = pos_int(raw_cr_v)
+                    raw_cw = pos_int(raw_cw_v)
+                    reasoning = pos_int(raw_reas_v)
+                    computed = pos_int(raw_comp_v)
+                    raw_ts = completed_at or started_at
+                    raw_sec = (
+                        (raw_ts / 1000.0 if raw_ts >= 1e11 else float(raw_ts))
+                        if isinstance(raw_ts, (int, float)) and math.isfinite(raw_ts) and raw_ts > 0
+                        else None
+                    )
+                    sec = (
+                        raw_sec
+                        if raw_sec is not None and 946684800.0 < raw_sec < 4102444800.0
+                        else None
+                    )
+                    norm_status = status.strip().lower() if isinstance(status, str) else ""
+                    is_terminal = norm_status in ("completed", "error", "cancelled", "canceled", "failed")
+                    if (
+                        not completed_at
+                        and not is_terminal
+                        and sec is not None
+                        and (now_sec - sec) < 1800.0
+                    ):
+                        saw_in_flight = True
+                        continue
+                    model = model_id.strip() if isinstance(model_id, str) and model_id.strip() else None
+                    provider = attribute_zcode_provider(model, provider_id if isinstance(provider_id, str) else None)
+                    is_openai = raw_in >= raw_cr + raw_cw and (
+                        (computed > 0 and computed == raw_in + out)
+                        or (computed == 0 and provider != "claude")
+                    )
+                    if is_openai:
+                        cr = min(raw_cr, raw_in)
+                        cw = min(raw_cw, max(0, raw_in - cr))
+                        inp = max(0, raw_in - cr - cw)
+                    else:
+                        inp = raw_in
+                        cr = raw_cr
+                        cw = raw_cw
+                    total = inp + out + cr + cw
+                    ts = (
+                        datetime.datetime.fromtimestamp(sec, tz=datetime.timezone.utc).strftime(
+                            "%Y-%m-%dT%H:%M:%S.%f"
+                        )[:-3]
+                        + "Z"
+                        if sec is not None
+                        else None
+                    )
+                    if total > 0 and ts and provider and rid:
+                        pending_events.append(
+                            {
+                                "sourceId": f"{host}:zcode:{rid}",
+                                "host": host,
+                                "provider": provider,
+                                "timestamp": ts,
+                                "model": model,
+                                "project": normalize_project(directory),
+                                "inputTokens": inp,
+                                "outputTokens": out,
+                                "cacheReadTokens": cr,
+                                "cacheWriteTokens": cw,
+                                "reasoningTokens": reasoning,
+                                "totalTokens": total,
+                            }
+                        )
+                        if len(pending_events) >= BATCH_SIZE:
+                            flush_pending()
+                    if not saw_in_flight:
+                        committed_rowid = int(rowid)
+                pending_bookmarks[key] = {
+                    "offset": committed_rowid,
+                    "mtimeMs": 0 if saw_in_flight else mtime_ms,
+                    "fileSize": total_size,
+                }
+                if len(pending_events) >= BATCH_SIZE:
+                    flush_pending()
 
     flush_pending()
     return files_scanned, total_sent, total_inserted, total_updated

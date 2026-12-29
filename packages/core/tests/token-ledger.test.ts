@@ -426,11 +426,15 @@ describe('ingestLocalTokenLogs + QuotaDB token queries', () => {
     expect(hostOnly.hosts).toEqual(['2080TI', 'MacBook-Pro']);
   });
 
-  it('anchors "today" and "7d" to caller local midnight and enforces upper bound', () => {
+  it('anchors "today" to local midnight, uses exact rolling 7d/30d windows, and enforces upper bound', () => {
     // 2026-12-29T16:00:00Z is 2026-12-30 01:00:00+09:00 (JST)
     const nowMs = Date.parse('2026-12-29T16:00:00Z');
-    const win = resolveRangeWindow('today', 540, nowMs);
-    expect(win.since).toBe('2026-12-29T15:00:00.000Z'); // 2026-12-30 00:00 JST
+    const winToday = resolveRangeWindow('today', 540, nowMs);
+    expect(winToday.since).toBe('2026-12-29T15:00:00.000Z'); // 2026-12-30 00:00 JST
+    const win7d = resolveRangeWindow('7d', 540, nowMs);
+    expect(win7d.since).toBe('2026-12-22T16:00:00.000Z'); // exact rolling 168h, not 6.04d
+    const win30d = resolveRangeWindow('30d', 540, nowMs);
+    expect(win30d.since).toBe('2026-11-29T16:00:00.000Z'); // exact rolling 720h
 
     // Backfill metadata even when incoming totalTokens is smaller, and exclude events past until
     db.upsertTokenEvents([
@@ -694,6 +698,218 @@ describe('ingestLocalTokenLogs + QuotaDB token queries', () => {
     expect(sanitized.ok).toBe(true);
     if (sanitized.ok) {
       expect(sanitized.events[0]?.sourceId).toBe('ZFlow13:codex:rollout-c.jsonl:999');
+    }
+  });
+
+  it('captures Claude multi-iteration usage, streaming output upgrades, Antigravity gc-archive/CHECKPOINT/summaries.db, and ZCode sqlite', () => {
+    // 1. Claude usage.iterations[] summation
+    const iterEv = parseClaudeLine(
+      JSON.stringify({
+        timestamp: '2026-12-29T10:00:00Z',
+        cwd: '/Users/yufo/Projects/quota-watch',
+        message: {
+          id: 'msg_iter_1',
+          model: 'claude-opus-5',
+          usage: {
+            input_tokens: 2,
+            output_tokens: 296,
+            cache_read_input_tokens: 52654,
+            cache_creation_input_tokens: 0,
+            iterations: [
+              { input_tokens: 2, output_tokens: 0, cache_read_input_tokens: 52817, cache_creation_input_tokens: 0 },
+              { input_tokens: 2, output_tokens: 296, cache_read_input_tokens: 52654, cache_creation_input_tokens: 0 },
+            ],
+          },
+        },
+      }),
+      'MacBook-Pro',
+      'fallback:0',
+    );
+    expect(iterEv).toMatchObject({
+      inputTokens: 4,
+      outputTokens: 296,
+      cacheReadTokens: 105471,
+      totalTokens: 105771,
+    });
+
+    // 2. upsertTokenEvents updates streaming stub when outputTokens grows even if totalTokens dips slightly
+    db.upsertTokenEvents([
+      {
+        sourceId: 'MacBook-Pro:claude:msg_cc_1',
+        host: 'MacBook-Pro',
+        provider: 'commandcode',
+        timestamp: '2026-12-29T10:00:00.000Z',
+        model: 'deepseek/deepseek-v4.1-flash',
+        project: 'quota-watch',
+        inputTokens: 89660,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        reasoningTokens: 0,
+        totalTokens: 89660,
+      },
+    ]);
+    const upd = db.upsertTokenEvents([
+      {
+        sourceId: 'MacBook-Pro:claude:msg_cc_1',
+        host: 'MacBook-Pro',
+        provider: 'commandcode',
+        timestamp: '2026-12-29T10:00:01.000Z',
+        model: 'deepseek/deepseek-v4.1-flash',
+        project: 'quota-watch',
+        inputTokens: 500,
+        outputTokens: 800,
+        cacheReadTokens: 88300,
+        cacheWriteTokens: 0,
+        reasoningTokens: 0,
+        totalTokens: 89600,
+      },
+    ]);
+    expect(upd.updated).toBe(1);
+
+    // Degraded tiny-total event with higher outputTokens must NOT overwrite an existing large turn
+    const badUpd = db.upsertTokenEvents([
+      {
+        sourceId: 'MacBook-Pro:claude:msg_cc_1',
+        host: 'MacBook-Pro',
+        provider: 'commandcode',
+        timestamp: '2026-12-29T10:00:02.000Z',
+        model: 'deepseek/deepseek-v4.1-flash',
+        project: 'quota-watch',
+        inputTokens: 0,
+        outputTokens: 900,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        reasoningTokens: 0,
+        totalTokens: 900,
+      },
+    ]);
+    expect(badUpd.updated).toBe(0);
+
+    // 3. Antigravity gc-archive + CHECKPOINT + conversation_summaries.db (including parent inheritance) + ZCode SQLite
+    const home = join(tmp, 'home-audit');
+    const agyBase = join(home, '.gemini', 'antigravity-cli');
+    mkdirSync(agyBase, { recursive: true });
+    const csDb = new Database(join(agyBase, 'conversation_summaries.db'));
+    csDb.exec(`
+      CREATE TABLE conversation_summaries (
+        conversation_id TEXT PRIMARY KEY,
+        workspace_uris TEXT,
+        parent_conversation_id TEXT
+      );
+      INSERT INTO conversation_summaries VALUES
+        ('parent-conv', '["file:///Users/yufo/Media/Dreamcore-Studio"]', ''),
+        ('child-conv', '', 'parent-conv');
+    `);
+    csDb.close();
+
+    // Active child transcript with PLANNER_RESPONSE + CHECKPOINT (no Directory: text)
+    const childLogs = join(agyBase, 'brain', 'child-conv', '.system_generated', 'logs');
+    mkdirSync(childLogs, { recursive: true });
+    writeFileSync(
+      join(childLogs, 'transcript.jsonl'),
+      [
+        JSON.stringify({
+          step_index: 1,
+          type: 'PLANNER_RESPONSE',
+          created_at: '2026-12-29T10:00:00Z',
+          model: 'gemini-4-neon-xhigh',
+          input_tokens: 1000,
+          cache_read_tokens: 9000,
+          output_tokens: 200,
+        }),
+        JSON.stringify({
+          step_index: 2,
+          type: 'CHECKPOINT',
+          created_at: '2026-12-29T10:05:00Z',
+          input_tokens: 50000,
+          cache_read_tokens: 0,
+          output_tokens: 500,
+        }),
+      ].join('\n') + '\n',
+    );
+
+    // gc-archive transcript
+    const gcLogs = join(agyBase, 'gc-archive', '20261229-010000', 'brain', 'parent-conv', '.system_generated', 'logs');
+    mkdirSync(gcLogs, { recursive: true });
+    writeFileSync(
+      join(gcLogs, 'transcript.jsonl'),
+      JSON.stringify({
+        step_index: 1,
+        type: 'PLANNER_RESPONSE',
+        created_at: '2026-12-29T09:00:00Z',
+        model: 'gemini-4-neon-xhigh',
+        input_tokens: 500,
+        cache_read_tokens: 4500,
+        output_tokens: 100,
+      }) + '\n',
+    );
+
+    // ZCode db.sqlite (both OpenAI semantics row AND Anthropic semantics row where rawIn < rawCr)
+    const zcodeDir = join(home, '.zcode', 'cli', 'db');
+    mkdirSync(zcodeDir, { recursive: true });
+    const zDb = new Database(join(zcodeDir, 'db.sqlite'));
+    zDb.exec(`
+      CREATE TABLE session (id TEXT PRIMARY KEY, directory TEXT);
+      CREATE TABLE model_usage (
+        id TEXT PRIMARY KEY, session_id TEXT, provider_id TEXT, model_id TEXT,
+        status TEXT, started_at INTEGER, completed_at INTEGER,
+        input_tokens INTEGER, output_tokens INTEGER, reasoning_tokens INTEGER,
+        cache_read_input_tokens INTEGER, cache_creation_input_tokens INTEGER,
+        computed_total_tokens INTEGER
+      );
+      INSERT INTO session VALUES ('s1', '/Users/yufo/Projects/quota-watch');
+      INSERT INTO model_usage VALUES (
+        'mu1', 's1', 'bigmodel-coding-plan', 'glm-5.4', 'completed',
+        1798538400000, 1798538405000, 26330, 778, 0, 22912, 0, 27108
+      );
+      INSERT INTO model_usage VALUES (
+        'mu2', 's1', 'anthropic', 'claude-opus-5-6', 'completed',
+        1798538500000, 1798538505000, 3, 400, 0, 50000, 5000, 403
+      );
+    `);
+    zDb.close();
+
+    const dbAudit = new QuotaDB(join(tmp, 'audit.db'));
+    try {
+      const r1 = ingestLocalTokenLogs(dbAudit, { homeDir: home, host: 'MacBook-Pro' });
+      expect(r1.inserted).toBe(5); // PLANNER + CHECKPOINT + gc-archive + 2 zcode rows
+      const sum = dbAudit.queryTokenSummary({ range: 'all' });
+      const agy = sum.byProvider.find((p) => p.provider === 'antigravity');
+      expect(agy).toMatchObject({ totalTokens: 10200 + 50500 + 5100, calls: 3 });
+      // CHECKPOINT inherited gemini-4-neon-xhigh model & child inherited parent workspace project
+      const agyModel = sum.byModel.find((m) => m.provider === 'antigravity' && m.model === 'gemini-4-neon-xhigh');
+      expect(agyModel?.calls).toBe(3);
+      const agyProj = sum.byProject.find((p) => p.project === 'Media/Dreamcore-Studio');
+      expect(agyProj?.calls).toBe(3);
+
+      // ZCode OpenAI semantics: fresh input = 26330 - 22912 = 3418, total = 27108 (not double-counted!)
+      const glm = sum.byProvider.find((p) => p.provider === 'glm-cn');
+      expect(glm).toMatchObject({
+        inputTokens: 3418,
+        cacheReadTokens: 22912,
+        outputTokens: 778,
+        totalTokens: 27108,
+        calls: 1,
+      });
+
+      // ZCode Anthropic semantics: rawIn=3 < rawCr=50000 must NOT clamp cache_read even when computed == rawIn + out
+      const claudeZc = sum.byProvider.find((p) => p.provider === 'claude');
+      expect(claudeZc).toMatchObject({
+        inputTokens: 3,
+        cacheReadTokens: 50000,
+        cacheWriteTokens: 5000,
+        outputTokens: 400,
+        totalTokens: 55403,
+        calls: 1,
+      });
+
+      // Re-scanning skips unchanged ZCode DB & Antigravity transcripts cleanly
+      const r2 = ingestLocalTokenLogs(dbAudit, { homeDir: home, host: 'MacBook-Pro' });
+      expect(r2.filesScanned).toBe(0);
+      expect(r2.filesSkipped).toBe(3);
+    } finally {
+      dbAudit.close();
     }
   });
 });

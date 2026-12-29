@@ -183,6 +183,9 @@ export function Drawer({ card, onClose }: DrawerProps) {
                     in {formatCount(weekSummary.totals.inputTokens)} · out{" "}
                     {formatCount(weekSummary.totals.outputTokens)} · cache{" "}
                     {formatCount(weekSummary.totals.cacheReadTokens)}
+                    {weekSummary.totals.cacheWriteTokens > 0
+                      ? ` · write ${formatCount(weekSummary.totals.cacheWriteTokens)}`
+                      : ""}
                   </div>
                 </div>
               </div>
