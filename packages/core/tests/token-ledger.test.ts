@@ -908,8 +908,100 @@ describe('ingestLocalTokenLogs + QuotaDB token queries', () => {
       const r2 = ingestLocalTokenLogs(dbAudit, { homeDir: home, host: 'MacBook-Pro' });
       expect(r2.filesScanned).toBe(0);
       expect(r2.filesSkipped).toBe(3);
+
+      // Case-insensitive host filter
+      expect(dbAudit.queryTokenSummary({ range: 'all', host: 'macbook-pro' }).totals.calls).toBe(5);
     } finally {
       dbAudit.close();
+    }
+
+    // Re-ingesting the original 0-output stub must NEVER revert the completed Command Code turn
+    const revertAttempt = db.upsertTokenEvents([
+      {
+        sourceId: 'MacBook-Pro:claude:msg_cc_1',
+        host: 'MacBook-Pro',
+        provider: 'commandcode',
+        timestamp: '2026-12-29T10:00:00.000Z',
+        model: 'deepseek/deepseek-v4.1-flash',
+        project: 'quota-watch',
+        inputTokens: 89660,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        reasoningTokens: 0,
+        totalTokens: 89660,
+      },
+    ]);
+    expect(revertAttempt.updated).toBe(0);
+
+    // parseCodexLine: null last_token_usage must NOT poison ctx.lastTotalSig
+    const codexCtx = { model: 'gpt-6.3-astra', project: 'quota-watch', lastTotalSig: null };
+    expect(
+      parseCodexLine(
+        JSON.stringify({
+          type: 'event_msg',
+          timestamp: '2026-12-29T10:00:00Z',
+          payload: {
+            type: 'token_count',
+            info: { total_token_usage: { input_tokens: 1000, cached_input_tokens: 800, output_tokens: 50, total_tokens: 1050 } },
+          },
+        }),
+        'ZFlow13',
+        'codex:r.jsonl:100',
+        codexCtx,
+      ),
+    ).toBeNull();
+    expect(codexCtx.lastTotalSig).toBeNull();
+    const validAfterNull = parseCodexLine(
+      JSON.stringify({
+        type: 'event_msg',
+        timestamp: '2026-12-29T10:00:01Z',
+        payload: {
+          type: 'token_count',
+          info: {
+            total_token_usage: { input_tokens: 1000, cached_input_tokens: 800, output_tokens: 50, total_tokens: 1050 },
+            last_token_usage: { input_tokens: 1000, cached_input_tokens: 800, output_tokens: 50 },
+          },
+        },
+      }),
+      'ZFlow13',
+      'codex:r.jsonl:200',
+      codexCtx,
+    );
+    expect(validAfterNull?.totalTokens).toBe(1050);
+
+    // sanitizeIngestPayload rejects float overflow (1e308) and hashes >240-char sourceIds without losing uniqueness
+    const overflowRes = sanitizeIngestPayload({
+      host: 'ZFlow13',
+      events: [
+        {
+          sourceId: 'claude:overflow',
+          provider: 'claude',
+          timestamp: '2026-12-29T10:00:00Z',
+          inputTokens: 1e308,
+          outputTokens: 1e308,
+        },
+        {
+          sourceId: `claude-f:${'a'.repeat(240)}/subagents/agent-1.jsonl:100`,
+          provider: 'claude',
+          timestamp: '2026-12-29T10:00:00Z',
+          inputTokens: 10,
+          outputTokens: 5,
+        },
+        {
+          sourceId: `claude-f:${'a'.repeat(240)}/subagents/agent-1.jsonl:200`,
+          provider: 'claude',
+          timestamp: '2026-12-29T10:00:01Z',
+          inputTokens: 10,
+          outputTokens: 5,
+        },
+      ],
+    });
+    expect(overflowRes.ok).toBe(true);
+    if (overflowRes.ok) {
+      expect(overflowRes.events).toHaveLength(2);
+      expect(overflowRes.events[0]!.sourceId).not.toBe(overflowRes.events[1]!.sourceId);
+      expect(overflowRes.events[0]!.sourceId.length).toBeLessThanOrEqual(240);
     }
   });
 });

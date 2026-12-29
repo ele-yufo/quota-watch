@@ -200,8 +200,8 @@ export class QuotaDB {
     } catch {
       /* best effort */
     }
-    this.db.pragma("journal_mode = WAL");
     this.db.pragma("busy_timeout = 10000");
+    this.db.pragma("journal_mode = WAL");
     this.db.pragma("foreign_keys = ON");
     this.migrate();
   }
@@ -968,7 +968,8 @@ export class QuotaDB {
           );
           inserted += 1;
         } else if (
-          e.totalTokens > cur.total_tokens ||
+          (e.totalTokens > cur.total_tokens &&
+            (e.outputTokens >= cur.output_tokens || e.totalTokens > cur.total_tokens / 0.9)) ||
           (e.outputTokens > cur.output_tokens && e.totalTokens >= cur.total_tokens * 0.9) ||
           (e.totalTokens === cur.total_tokens &&
             e.outputTokens === cur.output_tokens &&
@@ -995,7 +996,7 @@ export class QuotaDB {
         }
       }
     });
-    run(events);
+    run.immediate(events);
     return { inserted, updated };
   }
 
@@ -1020,8 +1021,8 @@ export class QuotaDB {
       params.push(opts.provider.trim().toLowerCase());
     }
     if (opts.host?.trim()) {
-      where.push("host = ?");
-      params.push(opts.host.trim());
+      where.push("LOWER(host) = ?");
+      params.push(opts.host.trim().toLowerCase());
     }
     const whereSql = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
 

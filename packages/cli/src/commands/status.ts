@@ -197,19 +197,23 @@ export function statusCommand(program: Command): void {
         console.log(chalk.dim(`  Last updated: ${ago}`));
 
         const matchedTypes = new Set(rows.map((r) => r.providerType));
-        const tokenProvider = opts.provider
-          ? matchedTypes.size === 1
-            ? [...matchedTypes][0]
-            : opts.provider
-          : undefined;
-        const todayTokens = db.queryTokenSummary({ range: 'today', provider: tokenProvider });
-        const weekTokens = db.queryTokenSummary({ range: '7d', provider: tokenProvider });
-        if (weekTokens.totals.calls > 0) {
-          console.log(
-            chalk.dim(
-              `  Tokens: today ${formatTokens(todayTokens.totals.totalTokens)} · 7d ${formatTokens(weekTokens.totals.totalTokens)} (${weekTokens.byHost.length} host${weekTokens.byHost.length === 1 ? '' : 's'}) — run 'quota-watch tokens' for breakdown`,
-            ),
-          );
+        const showTokens = !opts.provider || matchedTypes.size === 1;
+        const tokenProvider = opts.provider && matchedTypes.size === 1 ? [...matchedTypes][0] : undefined;
+        if (showTokens) {
+          const weekTokens = db.queryTokenSummary({ range: '7d', provider: tokenProvider });
+          if (weekTokens.totals.calls > 0) {
+            const anchorMs = Date.parse(weekTokens.until);
+            const localNow = new Date(
+              (Number.isFinite(anchorMs) ? anchorMs : Date.now()) + weekTokens.tzOffsetMin * 60_000,
+            );
+            const todayKey = `${localNow.getUTCFullYear()}-${String(localNow.getUTCMonth() + 1).padStart(2, '0')}-${String(localNow.getUTCDate()).padStart(2, '0')}`;
+            const todayTotal = weekTokens.byDay.find((b) => b.day === todayKey)?.totalTokens ?? 0;
+            console.log(
+              chalk.dim(
+                `  Tokens: today ${formatTokens(todayTotal)} · 7d ${formatTokens(weekTokens.totals.totalTokens)} (${weekTokens.byHost.length} host${weekTokens.byHost.length === 1 ? '' : 's'}) — run 'quota-watch tokens' for breakdown`,
+              ),
+            );
+          }
         }
         console.log('');
       } finally {

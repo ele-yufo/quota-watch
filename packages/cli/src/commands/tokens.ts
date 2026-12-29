@@ -10,9 +10,10 @@ import {
 } from '@quota-watch/core';
 import { formatTokens } from '../render.js';
 
-function parseRange(raw?: string): TokenRange {
-  if (raw === 'today' || raw === '7d' || raw === '30d' || raw === 'all') return raw;
-  return '7d';
+function parseRange(raw?: string): TokenRange | null {
+  const norm = (raw ?? '7d').trim().toLowerCase();
+  if (norm === 'today' || norm === '7d' || norm === '30d' || norm === 'all') return norm;
+  return null;
 }
 
 function pct(part: number, whole: number): string {
@@ -37,6 +38,14 @@ export function tokensCommand(program: Command): void {
         scan?: boolean;
         json?: boolean;
       }) => {
+        const range = parseRange(opts.range);
+        if (!range) {
+          console.error(
+            chalk.red(`Invalid --range "${opts.range}". Expected one of: today, 7d, 30d, all.`),
+          );
+          process.exitCode = 1;
+          return;
+        }
         const dbPath = join(homedir(), '.quota-watch', 'data.db');
         const db = new QuotaDB(dbPath);
         try {
@@ -51,7 +60,6 @@ export function tokensCommand(program: Command): void {
             }
           }
 
-          const range = parseRange(opts.range);
           const summary = db.queryTokenSummary({
             range,
             provider: opts.provider,

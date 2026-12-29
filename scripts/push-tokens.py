@@ -66,10 +66,13 @@ def canonical_host(raw: str | None = None) -> str:
     return stripped or "local"
 
 
+MAX_SAFE_TOKEN_COUNT = 1_000_000_000_000_000
+
+
 def pos_int(v: Any) -> int:
     if isinstance(v, bool):
         return 0
-    if isinstance(v, (int, float)) and math.isfinite(v) and v > 0:
+    if isinstance(v, (int, float)) and math.isfinite(v) and 0 < v <= MAX_SAFE_TOKEN_COUNT:
         return int(round(v))
     return 0
 
@@ -261,12 +264,13 @@ def parse_codex_line(
         return None
 
     cum = info.get("total_token_usage")
+    next_sig: str | None = None
     if isinstance(cum, dict):
         sig = f"{pos_int(cum.get('input_tokens'))}:{pos_int(cum.get('cached_input_tokens'))}:{pos_int(cum.get('output_tokens'))}:{pos_int(cum.get('total_tokens'))}"
         if sig != "0:0:0:0":
             if ctx.get("lastTotalSig") == sig:
                 return None
-            ctx["lastTotalSig"] = sig
+            next_sig = sig
 
     last = info.get("last_token_usage")
     if not isinstance(last, dict):
@@ -280,6 +284,8 @@ def parse_codex_line(
     total = inp + cr + out
     if total == 0:
         return None
+    if next_sig is not None:
+        ctx["lastTotalSig"] = next_sig
     return {
         "sourceId": f"{host}:{source_key}",
         "host": host,
@@ -461,6 +467,14 @@ def attribute_zcode_provider(model_id: str | None, provider_id: str | None) -> s
     m = (model_id or "").strip().lower()
     if m == "<synthetic>" or m.startswith("<"):
         return None
+    p = (provider_id or "").strip().lower()
+    if "openrouter" in p:
+        return "openrouter"
+    if "commandcode" in p:
+        return "commandcode"
+    if "opencode" in p:
+        return "opencode-go"
+
     bare = m.rsplit("/", 1)[-1] if "/" in m else m
     if bare.startswith(("glm-", "chatglm")):
         return "glm-cn"
@@ -483,23 +497,16 @@ def attribute_zcode_provider(model_id: str | None, provider_id: str | None) -> s
     if bare.startswith("qwen"):
         return "qwen"
 
-    p = (provider_id or "").strip().lower()
     if "bigmodel" in p or "zhipu" in p or "glm" in p:
         return "glm-cn"
     if "kimi" in p or "moonshot" in p:
         return "kimi"
-    if "commandcode" in p:
-        return "commandcode"
-    if "opencode" in p:
-        return "opencode-go"
     if "openai" in p or "codex" in p:
         return "codex"
     if "grok" in p or "xai" in p:
         return "grok"
     if "google" in p or "gemini" in p or "antigravity" in p:
         return "antigravity"
-    if "openrouter" in p:
-        return "openrouter"
     if "anthropic" in p:
         return "claude"
     if "/" in m:
@@ -828,9 +835,11 @@ def resolve_auth_token() -> str:
 
 
 def resolve_ca_file(override: str | None) -> str | None:
-    candidate = override or os.environ.get("QUOTA_WATCH_CA_FILE", "").strip()
-    if candidate:
-        return candidate if Path(candidate).is_file() else None
+    explicit = (override or "").strip() or os.environ.get("QUOTA_WATCH_CA_FILE", "").strip()
+    if explicit:
+        if not Path(explicit).is_file():
+            raise ValueError(f"Configured CA file not found: {explicit}")
+        return explicit
     for p in (DEFAULT_CONFIG_DIR / "ca.crt", Path.home() / ".quota-watch" / "ca.crt"):
         if p.is_file():
             return str(p)
@@ -891,6 +900,10 @@ class PinnedHTTPSConnection(http.client.HTTPSConnection):
                 )
 
 
+class TransportError(Exception):
+    """Remote HTTPS/socket error (distinct from local filesystem OSErrors)."""
+
+
 def post_batch(
     endpoint: str,
     token: str,
@@ -916,18 +929,23 @@ def post_batch(
         timeout=25.0,
     )
     try:
-        conn.request(
-            "POST",
-            path,
-            body=payload,
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {token}",
-                "Content-Length": str(len(payload)),
-            },
-        )
-        resp = conn.getresponse()
-        body = resp.read().decode("utf-8", errors="replace")
+        try:
+            conn.request(
+                "POST",
+                path,
+                body=payload,
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {token}",
+                    "Content-Length": str(len(payload)),
+                },
+            )
+            resp = conn.getresponse()
+            body = resp.read().decode("utf-8", errors="replace")
+        except ssl.SSLError:
+            raise
+        except (OSError, socket.timeout, http.client.HTTPException) as err:
+            raise TransportError(str(err)) from err
         if resp.status != 200:
             raise RuntimeError(f"HTTP {resp.status}: {body[:200]}")
         data = json.loads(body)
@@ -1014,7 +1032,10 @@ def collect_and_push(
             if ev:
                 pending_events.append(ev)
 
-        next_off = read_new_lines_chunked(fp, start, st.st_size, on_claude_line)
+        try:
+            next_off = read_new_lines_chunked(fp, start, st.st_size, on_claude_line)
+        except OSError:
+            continue
         pending_bookmarks[key] = {"offset": next_off, "mtimeMs": mtime_ms, "fileSize": st.st_size}
         if len(pending_events) >= BATCH_SIZE:
             flush_pending()
@@ -1073,7 +1094,10 @@ def collect_and_push(
             if ev:
                 pending_events.append(ev)
 
-        next_off = read_new_lines_chunked(fp, start, st.st_size, on_codex_line)
+        try:
+            next_off = read_new_lines_chunked(fp, start, st.st_size, on_codex_line)
+        except OSError:
+            continue
         meta = {k: v for k, v in ctx.items() if v}
         pending_bookmarks[key] = {
             "offset": next_off,
@@ -1128,7 +1152,10 @@ def collect_and_push(
                 if ev:
                     pending_events.append(ev)
 
-            next_off = read_new_lines_chunked(fp, start, st.st_size, on_agy_line)
+            try:
+                next_off = read_new_lines_chunked(fp, start, st.st_size, on_agy_line)
+            except OSError:
+                continue
             meta: dict[str, str] = {"v": "2"}
             if ctx.get("project"):
                 meta["project"] = ctx["project"]  # type: ignore[assignment]
@@ -1276,9 +1303,14 @@ def collect_and_push(
                         continue
                     model = model_id.strip() if isinstance(model_id, str) and model_id.strip() else None
                     provider = attribute_zcode_provider(model, provider_id if isinstance(provider_id, str) else None)
-                    is_openai = raw_in >= raw_cr + raw_cw and (
-                        (computed > 0 and computed == raw_in + out)
-                        or (computed == 0 and provider != "claude")
+                    explicit_non_overlapping = (
+                        computed > 0 and (raw_cr + raw_cw) > 0 and computed == raw_in + out + raw_cr + raw_cw
+                    )
+                    is_openai = (
+                        provider != "claude"
+                        and not explicit_non_overlapping
+                        and raw_in >= raw_cr + raw_cw
+                        and (computed == 0 or computed == raw_in + out or computed == raw_in + out + reasoning)
                     )
                     if is_openai:
                         cr = min(raw_cr, raw_in)
@@ -1367,7 +1399,11 @@ def main() -> int:
         return 2
 
     token = "" if args.dry_run else resolve_auth_token()
-    ca_file = resolve_ca_file(args.ca_file)
+    try:
+        ca_file = resolve_ca_file(args.ca_file)
+    except ValueError as err:
+        print(f"ERROR: {err}", file=sys.stderr)
+        return 2
     cert_pin = resolve_cert_pin()
     if cert_pin and not re.fullmatch(r"[0-9a-f]{64}", cert_pin):
         print("ERROR: QUOTA_WATCH_CERT_SHA256 must be a 64-character hex SHA-256 fingerprint", file=sys.stderr)
@@ -1395,10 +1431,10 @@ def main() -> int:
             f"quota-watch-tokens ({host}): scanned={scanned} sent={sent} inserted={inserted} updated={updated}"
         )
         return 0
-    except (OSError, socket.timeout, http.client.HTTPException) as err:
-        if isinstance(err, ssl.SSLError):
-            print(f"ERROR TLS: {err}", file=sys.stderr)
-            return 1
+    except ssl.SSLError as err:
+        print(f"ERROR TLS: {err}", file=sys.stderr)
+        return 1
+    except TransportError as err:
         if args.soft_offline:
             print(f"quota-watch-tokens ({host}): daemon unreachable ({err}); will retry next tick")
             return 0

@@ -18,6 +18,7 @@
  */
 import { createServer, type Server } from "node:https";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { QuotaDB, PollState } from "./db.js";
 import { sortSnapshotsForDisplay, sortProvidersForDisplay, withoutHiddenWindows } from "./db.js";
@@ -242,8 +243,8 @@ export function startApiServer(options: ApiServerOptions): Promise<Server> {
             : "7d";
         const provider = url.searchParams.get("provider") ?? undefined;
         const host = url.searchParams.get("host") ?? undefined;
-        const rawTz = url.searchParams.get("tz");
-        const tzOffsetMin = rawTz !== null && rawTz !== "" && Number.isFinite(Number(rawTz))
+        const rawTz = url.searchParams.get("tz")?.trim() ?? "";
+        const tzOffsetMin = rawTz !== "" && Number.isFinite(Number(rawTz))
           ? Number(rawTz)
           : undefined;
         sendJson(res, 200, db.queryTokenSummary({ range, provider, host, tzOffsetMin }));
@@ -300,7 +301,10 @@ export function startApiServer(options: ApiServerOptions): Promise<Server> {
     // Local tools (web dashboard, CLI) send the token explicitly.
     if (token) {
       const header = req.headers.authorization ?? "";
-      return header === `Bearer ${token}`;
+      const expected = `Bearer ${token}`;
+      const a = Buffer.from(header);
+      const b = Buffer.from(expected);
+      return a.length === b.length && timingSafeEqual(a, b);
     }
     // No token configured → loopback-only deployment; allow local, refuse rest.
     return isLoopbackAddress(req.socket.remoteAddress);

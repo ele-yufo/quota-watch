@@ -25,6 +25,7 @@
  *      Reads per-turn per-model authoritative usage records.
  */
 import Database from "better-sqlite3";
+import { createHash } from "node:crypto";
 import {
   accessSync,
   closeSync,
@@ -250,8 +251,12 @@ export function attributeClaudeLogProvider(model: string | null): string | null 
   return "claude";
 }
 
+const MAX_SAFE_TOKEN_COUNT = 1_000_000_000_000_000; // 1e15, well below SQLite INT64 & IEEE-754 safe int
+
 function posInt(v: unknown): number {
-  return typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.round(v) : 0;
+  return typeof v === "number" && Number.isFinite(v) && v > 0 && v <= MAX_SAFE_TOKEN_COUNT
+    ? Math.round(v)
+    : 0;
 }
 
 /** Resolve time window for a query range.
@@ -415,12 +420,15 @@ export function parseCodexLine(
   const info = payload.info as Record<string, unknown> | undefined;
   // Deduplicate repeated token_count events carrying unchanged cumulative
   // total_token_usage (codex-rs emits these on rate-limit & turn notifications).
+  // Compute & check signature first, but only commit ctx.lastTotalSig after
+  // validating last_token_usage so empty/null events cannot poison dedup state.
   const cum = info?.total_token_usage as Record<string, unknown> | undefined;
+  let nextSig: string | null = null;
   if (cum && typeof cum === "object") {
     const sig = `${posInt(cum.input_tokens)}:${posInt(cum.cached_input_tokens)}:${posInt(cum.output_tokens)}:${posInt(cum.total_tokens)}`;
     if (sig !== "0:0:0:0") {
       if (ctx.lastTotalSig === sig) return null;
-      ctx.lastTotalSig = sig;
+      nextSig = sig;
     }
   }
 
@@ -437,6 +445,7 @@ export function parseCodexLine(
   const reasoningTokens = posInt(last.reasoning_output_tokens);
   const totalTokens = inputTokens + cacheReadTokens + outputTokens;
   if (totalTokens === 0) return null;
+  if (nextSig !== null) ctx.lastTotalSig = nextSig;
 
   return {
     sourceId: `${host}:${sourceKey}`,
@@ -617,7 +626,7 @@ export function parseGrokUsageFile(
       if (!turn || typeof turn !== "object") continue;
       const t = turn as Record<string, unknown>;
       const turnNum = typeof t.turnNumber === "number" ? t.turnNumber : i + 1;
-      const ts = normalizeIsoTimestamp(t.endedAt ?? t.startedAt) ?? fallbackTs;
+      const ts = normalizeIsoTimestamp(t.endedAt) ?? normalizeIsoTimestamp(t.startedAt) ?? fallbackTs;
       if (!ts) continue;
       const mu = t.modelUsage as Record<string, unknown> | undefined;
       if (mu && typeof mu === "object" && Object.keys(mu).length > 0) {
@@ -1014,8 +1023,14 @@ function loadAntigravityProjects(home: string): Map<string, string> {
 function attributeZcodeProvider(modelId: string | null, providerId: string | null): string | null {
   const m = (modelId ?? "").trim().toLowerCase();
   if (m === "<synthetic>" || m.startsWith("<")) return null;
-  // Strip optional vendor prefix (e.g. "zhipu/glm-5.4") when matching known model families,
-  // while preserving "deepseek/..." -> commandcode.
+  const p = (providerId ?? "").trim().toLowerCase();
+  // Explicit proxy/aggregator provider_id takes precedence over bare model prefix
+  // (e.g. OpenRouter serving claude-* or glm-*), while wire-protocol names like
+  // "anthropic" still defer to explicit model families (e.g. GLM-5.2 via Anthropic API).
+  if (p.includes("openrouter")) return "openrouter";
+  if (p.includes("commandcode")) return "commandcode";
+  if (p.includes("opencode")) return "opencode-go";
+
   const bare = m.includes("/") ? m.slice(m.lastIndexOf("/") + 1) : m;
   if (bare.startsWith("glm-") || bare.startsWith("chatglm")) return "glm-cn";
   if (bare.startsWith("k3.") || bare.startsWith("k2.") || bare.startsWith("kimi-") || bare.startsWith("moonshot")) {
@@ -1032,15 +1047,11 @@ function attributeZcodeProvider(modelId: string | null, providerId: string | nul
   }
   if (bare.startsWith("qwen")) return "qwen";
 
-  const p = (providerId ?? "").trim().toLowerCase();
   if (p.includes("bigmodel") || p.includes("zhipu") || p.includes("glm")) return "glm-cn";
   if (p.includes("kimi") || p.includes("moonshot")) return "kimi";
-  if (p.includes("commandcode")) return "commandcode";
-  if (p.includes("opencode")) return "opencode-go";
   if (p.includes("openai") || p.includes("codex")) return "codex";
   if (p.includes("grok") || p.includes("xai")) return "grok";
   if (p.includes("google") || p.includes("gemini") || p.includes("antigravity")) return "antigravity";
-  if (p.includes("openrouter")) return "openrouter";
   if (p.includes("anthropic")) return "claude";
   if (m.includes("/")) return "openrouter";
   return "glm-cn";
@@ -1176,13 +1187,13 @@ function scanZcodeSqlite(
     const model = typeof r.model_id === "string" && r.model_id.trim() ? r.model_id.trim() : null;
     const provider = attributeZcodeProvider(model, r.provider_id);
 
-    // ZCode records OpenAI semantics (input_tokens includes cache_read) when
-    // computed_total_tokens == input_tokens + output_tokens AND rawIn >= rawCr + rawCw;
-    // requiring rawIn >= rawCr + rawCw prevents clamping Anthropic cache tokens.
+    const explicitNonOverlapping =
+      computed > 0 && rawCr + rawCw > 0 && computed === rawIn + out + rawCr + rawCw;
     const isOpenAiSemantics =
+      provider !== "claude" &&
+      !explicitNonOverlapping &&
       rawIn >= rawCr + rawCw &&
-      ((computed > 0 && computed === rawIn + out) ||
-        (computed === 0 && provider !== "claude"));
+      (computed === 0 || computed === rawIn + out || computed === rawIn + out + reasoning);
     let inputTokens: number;
     let cacheReadTokens: number;
     let cacheWriteTokens: number;
@@ -1463,9 +1474,14 @@ export function ingestLocalTokenLogs(
     const startOffset = prev && st.size >= prev.offset ? prev.offset : 0;
     const fallbackProj = claudeFallbackProject(claudeRoot, filePath);
     const relKey = filePath.slice(claudeRoot.length).replace(/^[/\\]+/, "");
-    const nextOffset = readNewLinesChunked(filePath, startOffset, st.size, (line, off) => {
-      pushEvent(parseClaudeLine(line, host, `claude-f:${relKey}:${off}`, fallbackProj));
-    });
+    let nextOffset: number;
+    try {
+      nextOffset = readNewLinesChunked(filePath, startOffset, st.size, (line, off) => {
+        pushEvent(parseClaudeLine(line, host, `claude-f:${relKey}:${off}`, fallbackProj));
+      });
+    } catch {
+      continue;
+    }
     flush();
     db.setTokenIngestState({
       filePath,
@@ -1520,9 +1536,14 @@ export function ingestLocalTokenLogs(
       project: reset ? null : (prev.meta.project ?? null),
       lastTotalSig: reset ? null : (prev.meta.lastTotalSig ?? null),
     };
-    const nextOffset = readNewLinesChunked(filePath, startOffset, st.size, (line, off) => {
-      pushEvent(parseCodexLine(line, host, `codex:${fileKey}:${off}`, ctx));
-    });
+    let nextOffset: number;
+    try {
+      nextOffset = readNewLinesChunked(filePath, startOffset, st.size, (line, off) => {
+        pushEvent(parseCodexLine(line, host, `codex:${fileKey}:${off}`, ctx));
+      });
+    } catch {
+      continue;
+    }
     flush();
     const meta: Record<string, string> = {};
     if (ctx.model) meta.model = ctx.model;
@@ -1572,9 +1593,14 @@ export function ingestLocalTokenLogs(
         project: (reset ? null : (prev.meta.project ?? null)) ?? summaryProj,
         model: reset ? null : (prev.meta.model ?? null),
       };
-      const nextOffset = readNewLinesChunked(filePath, startOffset, st.size, (line, off) => {
-        pushEvent(parseAntigravityLine(line, host, convId, `agy:${convId}:o${off}`, ctx));
-      });
+      let nextOffset: number;
+      try {
+        nextOffset = readNewLinesChunked(filePath, startOffset, st.size, (line, off) => {
+          pushEvent(parseAntigravityLine(line, host, convId, `agy:${convId}:o${off}`, ctx));
+        });
+      } catch {
+        continue;
+      }
       flush();
       const meta: Record<string, string> = { v: "2" };
       if (ctx.project) meta.project = ctx.project;
@@ -1689,9 +1715,14 @@ export async function ingestLocalTokenLogsAsync(
     const startOffset = prev && st.size >= prev.offset ? prev.offset : 0;
     const fallbackProj = claudeFallbackProject(claudeRoot, filePath);
     const relKey = filePath.slice(claudeRoot.length).replace(/^[/\\]+/, "");
-    const nextOffset = await readNewLinesChunkedAsync(filePath, startOffset, st.size, (line, off) => {
-      pushEvent(parseClaudeLine(line, host, `claude-f:${relKey}:${off}`, fallbackProj));
-    });
+    let nextOffset: number;
+    try {
+      nextOffset = await readNewLinesChunkedAsync(filePath, startOffset, st.size, (line, off) => {
+        pushEvent(parseClaudeLine(line, host, `claude-f:${relKey}:${off}`, fallbackProj));
+      });
+    } catch {
+      continue;
+    }
     flush();
     db.setTokenIngestState({
       filePath,
@@ -1746,9 +1777,14 @@ export async function ingestLocalTokenLogsAsync(
       project: reset ? null : (prev.meta.project ?? null),
       lastTotalSig: reset ? null : (prev.meta.lastTotalSig ?? null),
     };
-    const nextOffset = await readNewLinesChunkedAsync(filePath, startOffset, st.size, (line, off) => {
-      pushEvent(parseCodexLine(line, host, `codex:${fileKey}:${off}`, ctx));
-    });
+    let nextOffset: number;
+    try {
+      nextOffset = await readNewLinesChunkedAsync(filePath, startOffset, st.size, (line, off) => {
+        pushEvent(parseCodexLine(line, host, `codex:${fileKey}:${off}`, ctx));
+      });
+    } catch {
+      continue;
+    }
     flush();
     const meta: Record<string, string> = {};
     if (ctx.model) meta.model = ctx.model;
@@ -1799,9 +1835,14 @@ export async function ingestLocalTokenLogsAsync(
         project: (reset ? null : (prev.meta.project ?? null)) ?? summaryProj,
         model: reset ? null : (prev.meta.model ?? null),
       };
-      const nextOffset = await readNewLinesChunkedAsync(filePath, startOffset, st.size, (line, off) => {
-        pushEvent(parseAntigravityLine(line, host, convId, `agy:${convId}:o${off}`, ctx));
-      });
+      let nextOffset: number;
+      try {
+        nextOffset = await readNewLinesChunkedAsync(filePath, startOffset, st.size, (line, off) => {
+          pushEvent(parseAntigravityLine(line, host, convId, `agy:${convId}:o${off}`, ctx));
+        });
+      } catch {
+        continue;
+      }
       flush();
       const meta: Record<string, string> = { v: "2" };
       if (ctx.project) meta.project = ctx.project;
@@ -1891,7 +1932,7 @@ export function sanitizeIngestPayload(
   for (const item of obj.events) {
     if (!item || typeof item !== "object") continue;
     const e = item as Record<string, unknown>;
-    const rawId = typeof e.sourceId === "string" ? e.sourceId.trim().slice(0, 240) : "";
+    const rawId = typeof e.sourceId === "string" ? e.sourceId.trim().slice(0, 512) : "";
     const provider = typeof e.provider === "string" ? e.provider.trim().toLowerCase().slice(0, 48) : "";
     const timestamp = normalizeIsoTimestamp(e.timestamp);
     if (!rawId || !provider || !timestamp || Date.parse(timestamp) > maxFutureMs) continue;
@@ -1905,7 +1946,11 @@ export function sanitizeIngestPayload(
     if (totalTokens === 0) continue;
 
     const prefixedId = rawId.startsWith(`${host}:`) ? rawId : `${host}:${rawId}`;
-    const sourceId = provider === "codex" ? normalizeCodexSourceId(prefixedId) : prefixedId;
+    const normalizedId = provider === "codex" ? normalizeCodexSourceId(prefixedId) : prefixedId;
+    const sourceId =
+      normalizedId.length <= 240
+        ? normalizedId
+        : `${normalizedId.slice(0, 220)}#${createHash("sha256").update(normalizedId).digest("hex").slice(0, 16)}`;
     const model =
       typeof e.model === "string" && e.model.trim() ? e.model.trim().slice(0, 120) : null;
     const project =

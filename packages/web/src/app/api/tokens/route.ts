@@ -22,9 +22,9 @@ export async function GET(req: Request) {
   const range = parseRange(url.searchParams.get('range'));
   const provider = url.searchParams.get('provider')?.trim() || undefined;
   const host = url.searchParams.get('host')?.trim() || undefined;
-  const rawTz = url.searchParams.get('tz');
+  const rawTz = url.searchParams.get('tz')?.trim() ?? '';
   const tzOffsetMin =
-    rawTz !== null && rawTz !== '' && Number.isFinite(Number(rawTz))
+    rawTz !== '' && Number.isFinite(Number(rawTz))
       ? Number(rawTz)
       : undefined;
 
@@ -40,6 +40,11 @@ export async function GET(req: Request) {
   try {
     const summary = db.queryTokenSummary({ range, provider, host, tzOffsetMin });
     return Response.json(summary, { headers: { 'Cache-Control': 'no-store' } });
+  } catch (err) {
+    return Response.json(
+      { error: `token query failed: ${err instanceof Error ? err.message : String(err)}` },
+      { status: 500 },
+    );
   } finally {
     db.close();
   }

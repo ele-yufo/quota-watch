@@ -103,9 +103,10 @@ interface DailyTrendChartProps {
   series: TokenDayBucket[];
   range: TokenRange;
   providerNames: Map<string, string>;
+  truncated?: boolean;
 }
 
-function DailyTrendChart({ series, range, providerNames }: DailyTrendChartProps) {
+function DailyTrendChart({ series, range, providerNames, truncated }: DailyTrendChartProps) {
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   useEffect(() => {
     setHoveredIdx(null);
@@ -239,11 +240,13 @@ function DailyTrendChart({ series, range, providerNames }: DailyTrendChartProps)
           {series.length > 4 && (
             <span>{series[Math.floor(series.length / 2)]?.day.slice(5) ?? ""}</span>
           )}
-          <span>
-            {range === "all" && series.length === 60
-              ? `${series[series.length - 1]?.day.slice(5)} (last 60d)`
-              : (series[series.length - 1]?.day.slice(5) ?? "")}
-          </span>
+          {series.length > 1 && (
+            <span>
+              {truncated
+                ? `${series[series.length - 1]?.day.slice(5)} (last 60 active days)`
+                : (series[series.length - 1]?.day.slice(5) ?? "")}
+            </span>
+          )}
         </div>
       </div>
     </section>
@@ -274,21 +277,21 @@ export function TokensDashboard() {
           cache: "no-store",
           signal: combined,
         });
-        if (isStale()) return;
+        if (isStale() || signal.aborted) return;
         if (res.status === 401) {
           window.location.href = "/login";
           return;
         }
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = (await res.json()) as TokenUsageSummary;
-        if (isStale()) return;
+        if (isStale() || signal.aborted) return;
         setSummary(data);
         setError(null);
       } catch (err) {
         if (isStale() || signal.aborted) return;
         setError(err instanceof Error ? err.message : "Failed to load token usage");
       } finally {
-        if (!isStale()) setLoading(false);
+        if (!isStale() && !signal.aborted) setLoading(false);
       }
     },
     [range, hostFilter, providerFilter],
@@ -298,7 +301,10 @@ export function TokensDashboard() {
     let active = true;
     let controller = new AbortController();
     const isStale = () => !active;
-    setLoading((prev) => (summary === null ? true : prev));
+    if (summary === null) {
+      setLoading(true);
+      setError(null);
+    }
     void load(controller.signal, isStale);
     const id = setInterval(() => {
       controller.abort();
@@ -440,8 +446,8 @@ export function TokensDashboard() {
       {summary && totals && totals.calls > 0 && (
         <>
           {/* Hero KPI strip */}
-          <section className="grid grid-cols-2 lg:grid-cols-4 border-b border-line divide-y lg:divide-y-0 lg:divide-x divide-line-soft">
-            <div className="min-w-0 px-4 sm:px-5 py-4">
+          <section className="grid grid-cols-2 lg:grid-cols-4 border-b border-line">
+            <div className="min-w-0 px-4 sm:px-5 py-4 border-b border-r border-line-soft lg:border-b-0">
               <div className="font-mono text-[9px] tracking-[0.16em] uppercase text-ink-3">
                 total tokens
               </div>
@@ -456,7 +462,7 @@ export function TokensDashboard() {
               </div>
             </div>
 
-            <div className="min-w-0 px-4 sm:px-5 py-4">
+            <div className="min-w-0 px-4 sm:px-5 py-4 border-b border-line-soft lg:border-b-0 lg:border-r">
               <div className="font-mono text-[9px] tracking-[0.16em] uppercase text-ink-3">
                 active · in + out
               </div>
@@ -471,7 +477,7 @@ export function TokensDashboard() {
               </div>
             </div>
 
-            <div className="min-w-0 px-4 sm:px-5 py-4">
+            <div className="min-w-0 px-4 sm:px-5 py-4 border-r border-line-soft">
               <div className="font-mono text-[9px] tracking-[0.16em] uppercase text-ink-3">
                 cache read
               </div>
@@ -510,6 +516,7 @@ export function TokensDashboard() {
             series={calendarSeries}
             range={summary.range}
             providerNames={providerNames}
+            truncated={summary.range === "all" && summary.byDay.length > 60}
           />
 
           {/* By Provider */}
