@@ -122,7 +122,7 @@ describe('parseSunoMcpOAuthJson', () => {
     });
   });
 
-  it('parses quota-watch own durable Suno token store', () => {
+  it('parses quota-watch own durable Suno token store (including optional tokenUrl and snake_case)', () => {
     const raw = JSON.stringify({
       accessToken: 'own-at',
       refreshToken: 'own-rt',
@@ -138,6 +138,24 @@ describe('parseSunoMcpOAuthJson', () => {
       extra: {
         clientId: 'https://claude.ai/oauth/claude-code-client-metadata',
         serverUrl: 'https://api.suno.com/mcp',
+      },
+    });
+
+    const snake = JSON.stringify({
+      access_token: 'snake-at',
+      refresh_token: 'snake-rt',
+      expiry: '2026-12-30T14:00:00Z',
+      client_id: 'dcr-123',
+      token_url: 'https://custom.suno.example/oauth/token/',
+    });
+    expect(parseSunoOwnTokens(snake)).toEqual({
+      accessToken: 'snake-at',
+      refreshToken: 'snake-rt',
+      expiresAt: Date.parse('2026-12-30T14:00:00Z'),
+      source: 'suno-mcp',
+      extra: {
+        clientId: 'dcr-123',
+        tokenUrl: 'https://custom.suno.example/oauth/token/',
       },
     });
   });

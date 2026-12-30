@@ -29,8 +29,12 @@ export interface ResolvedTokens {
   extra?: Record<string, string>;
 }
 
-// mtime cache — only re-parse when the file actually changed
-const cache = new Map<string, { mtime: number; tokens: ResolvedTokens | null }>();
+// stat cache — only re-parse when the file actually changed (mtimeMs + ino + size
+// catches atomic renameSync replacements within the same coarse filesystem tick)
+const cache = new Map<
+  string,
+  { mtime: number; ino: number; size: number; tokens: ResolvedTokens | null }
+>();
 
 function readWithCache(
   path: string,
@@ -38,21 +42,38 @@ function readWithCache(
 ): ResolvedTokens | null {
   if (!existsSync(path)) return null;
   let mtime: number;
+  let ino: number;
+  let size: number;
   try {
-    mtime = statSync(path).mtimeMs;
+    const st = statSync(path);
+    mtime = st.mtimeMs;
+    ino = st.ino;
+    size = st.size;
   } catch {
     return null;
   }
   const cached = cache.get(path);
-  if (cached && cached.mtime === mtime) return cached.tokens;
+  if (cached && cached.mtime === mtime && cached.ino === ino && cached.size === size) {
+    return cached.tokens;
+  }
   let tokens: ResolvedTokens | null = null;
   try {
     tokens = parse(readFileSync(path, "utf-8"));
   } catch {
     tokens = null;
   }
-  cache.set(path, { mtime, tokens });
+  cache.set(path, { mtime, ino, size, tokens });
   return tokens;
+}
+
+function firstNonEmptyString(...values: unknown[]): string | undefined {
+  for (const v of values) {
+    if (typeof v === "string") {
+      const trimmed = v.trim();
+      if (trimmed.length > 0) return trimmed;
+    }
+  }
+  return undefined;
 }
 
 /** Claude Code's ~/.claude/.credentials.json — { claudeAiOauth: {accessToken,refreshToken,expiresAt} } */
@@ -518,33 +539,38 @@ function sunoExpiryMs(value: unknown): number | undefined {
   return undefined;
 }
 
-/** Antigravity's MCP OAuth token store (`mcp_oauth_tokens.json`). */
-export function sunoAntigravityTokensPath(): string {
-  return join(homedir(), ".gemini", "antigravity-cli", "mcp_oauth_tokens.json");
-}
-
-/** quota-watch's own durable Suno OAuth token store — independent of the
- *  external CLI/Keychain entries that can be overwritten or cleared. */
+/** quota-watch's own dedicated Suno OAuth token store.
+ *  Suno issues 15-minute single-use rotating refresh tokens — sharing a token
+ *  store with Claude Code, Codex, or Antigravity causes immediate mutual
+ *  invalidation whenever either side rotates. quota-watch therefore reads and
+ *  refreshes ONLY this standalone file and never touches external clients. */
 export function sunoOwnTokensPath(): string {
   return join(homedir(), ".quota-watch", "suno-oauth.json");
 }
 
 /** Parse quota-watch's own Suno token JSON (written by refreshAndPersist). */
 export function parseSunoOwnTokens(raw: string): ResolvedTokens | null {
-  const d = JSON.parse(raw) as Record<string, unknown>;
-  const accessToken = d.accessToken ?? d.access_token;
-  if (typeof accessToken !== "string" || !accessToken) return null;
-  const refreshToken = d.refreshToken ?? d.refresh_token;
-  const rawExpiry = d.expiresAt ?? d.expires_at ?? d.expiry;
-  const expiresAt = sunoExpiryMs(rawExpiry) ?? decodeJwtExp(accessToken);
+  const parsed: unknown = JSON.parse(raw);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  const d = parsed as Record<string, unknown>;
+  const accessToken = firstNonEmptyString(d.accessToken, d.access_token);
+  if (!accessToken) return null;
+  const refreshToken = firstNonEmptyString(d.refreshToken, d.refresh_token);
+  const expiresAt =
+    sunoExpiryMs(d.expiresAt) ??
+    sunoExpiryMs(d.expires_at) ??
+    sunoExpiryMs(d.expiry) ??
+    decodeJwtExp(accessToken);
   const extra: Record<string, string> = {};
-  const clientId = d.clientId ?? d.client_id;
-  if (typeof clientId === "string" && clientId) extra.clientId = clientId;
-  const serverUrl = d.serverUrl ?? d.server_url;
-  if (typeof serverUrl === "string" && serverUrl) extra.serverUrl = serverUrl;
+  const clientId = firstNonEmptyString(d.clientId, d.client_id);
+  if (clientId) extra.clientId = clientId;
+  const serverUrl = firstNonEmptyString(d.serverUrl, d.server_url);
+  if (serverUrl) extra.serverUrl = serverUrl;
+  const tokenUrl = firstNonEmptyString(d.tokenUrl, d.token_url);
+  if (tokenUrl) extra.tokenUrl = tokenUrl;
   return {
     accessToken,
-    refreshToken: typeof refreshToken === "string" && refreshToken ? refreshToken : undefined,
+    refreshToken,
     expiresAt,
     source: "suno-mcp",
     ...(Object.keys(extra).length > 0 ? { extra } : {}),
@@ -552,12 +578,9 @@ export function parseSunoOwnTokens(raw: string): ResolvedTokens | null {
 }
 
 /**
- * Parse a Claude Code credentials JSON blob (`~/.claude/.credentials.json` or
- * macOS Keychain `Claude Code-credentials`) for its Suno MCP OAuth entry
- * (`mcpOAuth["suno|..."]`). Also accepts Antigravity's `mcp_oauth_tokens.json`
- * keyed by `https://api.suno.com/mcp`: its flat legacy shape and the current
- * nested `{ token: { access_token, refresh_token, expiry }, client_id, token_url }`
- * entry (verified live 2026-12-18).
+ * Pure parser helper for Claude Code / Antigravity Suno MCP OAuth blobs.
+ * Kept exported for backwards compatibility and manual migration tooling;
+ * quota-watch itself NEVER reads external client stores at runtime.
  */
 export function parseSunoMcpOAuthJson(raw: string): ResolvedTokens | null {
   const d = JSON.parse(raw) as Record<string, unknown>;
@@ -593,12 +616,9 @@ export function parseSunoMcpOAuthJson(raw: string): ResolvedTokens | null {
       };
     }
   }
-  // Antigravity fallback: ~/.gemini/antigravity-cli/mcp_oauth_tokens.json keyed by URL
   for (const [k, v] of Object.entries(d)) {
     if (!k.includes("api.suno.com/mcp") || !v || typeof v !== "object") continue;
     const entry = v as Record<string, unknown>;
-    // Current Antigravity nests the OAuth fields under `token`; older builds
-    // wrote access_token/refresh_token/expires_at flat on the entry.
     const nested =
       entry.token && typeof entry.token === "object"
         ? (entry.token as Record<string, unknown>)
@@ -625,117 +645,11 @@ export function parseSunoMcpOAuthJson(raw: string): ResolvedTokens | null {
   return null;
 }
 
-/** Proactive refresh lead time for Suno MCP tokens (15-min access token TTL).
- *  Shared between suno.ts and the credential reader so Keychain probing is
- *  skipped whenever quota-watch's own durable store already holds a live token. */
+/** Proactive refresh lead time for Suno MCP tokens (15-min access token TTL). */
 export const SUNO_PROACTIVE_REFRESH_WINDOW_MS = 120_000;
 
-let sunoKeychainCache: { tokens: ResolvedTokens | null; readAt: number } | null = null;
-let sunoKeychainCacheGen = 0;
-let sunoKeychainInFlight: Promise<ResolvedTokens | null> | null = null;
-
-/** Forget cached Suno MCP keychain read after a refresh wrote new tokens. */
-export function invalidateSunoKeychainCache(): void {
-  sunoKeychainCacheGen += 1;
-  sunoKeychainCache = null;
-  sunoKeychainInFlight = null;
-}
-
-function readSunoKeychainCredentials(): ResolvedTokens | null {
-  if (platform() !== "darwin") return null;
-  if (sunoKeychainCache) {
-    const ttl = sunoKeychainCache.tokens ? KEYCHAIN_OK_MS : KEYCHAIN_FAIL_MS;
-    if (Date.now() - sunoKeychainCache.readAt < ttl) return sunoKeychainCache.tokens;
-  }
-  const readSecret = (service: string, extra: string[] = []) =>
-    execFileSync("security", ["find-generic-password", ...extra, "-s", service, "-w"], {
-      encoding: "utf-8",
-      stdio: ["ignore", "pipe", "pipe"],
-      timeout: 5000,
-    });
-  const probe = (services: string[], reader: (service: string) => string): ResolvedTokens | null => {
-    for (const service of services) {
-      try {
-        const parsed = parseSunoMcpOAuthJson(reader(service).trim());
-        if (parsed?.accessToken) return parsed;
-      } catch {
-        // entry missing or lacks suno mcpOAuth — try next
-      }
-    }
-    return null;
-  };
-  const username = userInfo().username;
-  let tokens = probe([KEYCHAIN_SERVICE_PREFIX], (s) => readSecret(s, ["-a", username]));
-  if (!tokens) {
-    tokens = probe([KEYCHAIN_SERVICE_PREFIX], (s) => readSecret(s));
-  }
-  if (!tokens) {
-    const suffixed = claudeKeychainServiceNames().slice(1);
-    tokens = probe(suffixed, (s) => readSecret(s, ["-a", username]));
-    if (!tokens) {
-      tokens = probe(suffixed, (s) => readSecret(s));
-    }
-  }
-  sunoKeychainCache = { tokens, readAt: Date.now() };
-  return tokens;
-}
-
-async function readSunoKeychainCredentialsAsync(): Promise<ResolvedTokens | null> {
-  if (platform() !== "darwin") return null;
-  if (sunoKeychainCache) {
-    const ttl = sunoKeychainCache.tokens ? KEYCHAIN_OK_MS : KEYCHAIN_FAIL_MS;
-    if (Date.now() - sunoKeychainCache.readAt < ttl) return sunoKeychainCache.tokens;
-  }
-  if (sunoKeychainInFlight) return sunoKeychainInFlight;
-  const gen = sunoKeychainCacheGen;
-  const run = (async (): Promise<ResolvedTokens | null> => {
-    const readSecret = (service: string, extra: string[] = []) =>
-      execSecurityAsync(["find-generic-password", ...extra, "-s", service, "-w"], {
-        timeout: 5000,
-      });
-    const probeAsync = async (
-      services: string[],
-      reader: (service: string) => Promise<string>,
-    ): Promise<ResolvedTokens | null> => {
-      for (const service of services) {
-        try {
-          const parsed = parseSunoMcpOAuthJson((await reader(service)).trim());
-          if (parsed?.accessToken) return parsed;
-        } catch {
-          // entry missing or lacks suno mcpOAuth — try next
-        }
-      }
-      return null;
-    };
-    const username = userInfo().username;
-    let tokens = await probeAsync([KEYCHAIN_SERVICE_PREFIX], (s) =>
-      readSecret(s, ["-a", username]),
-    );
-    if (!tokens) {
-      tokens = await probeAsync([KEYCHAIN_SERVICE_PREFIX], (s) => readSecret(s));
-    }
-    if (!tokens) {
-      const suffixed = (await claudeKeychainServiceNamesAsync()).slice(1);
-      tokens = await probeAsync(suffixed, (s) => readSecret(s, ["-a", username]));
-      if (!tokens) {
-        tokens = await probeAsync(suffixed, (s) => readSecret(s));
-      }
-    }
-    if (gen === sunoKeychainCacheGen) {
-      sunoKeychainCache = { tokens, readAt: Date.now() };
-    }
-    return tokens;
-  })();
-  sunoKeychainInFlight = run;
-  try {
-    return await run;
-  } finally {
-    if (sunoKeychainInFlight === run) sunoKeychainInFlight = null;
-  }
-}
-
 /** Pick the freshest credential among multiple stores (highest expiresAt wins;
- *  ties preserve caller order so macOS Keychain beats a stale file on darwin). */
+ *  ties preserve caller order). */
 export function pickFreshestTokens(
   candidates: Array<ResolvedTokens | null | undefined>,
 ): ResolvedTokens | null {
@@ -753,55 +667,17 @@ export function pickFreshestTokens(
   return best;
 }
 
-function readSunoDiskCredentials(): [
-  ResolvedTokens | null,
-  ResolvedTokens | null,
-  ResolvedTokens | null,
-] {
-  const fromOwn = readWithCache(sunoOwnTokensPath(), parseSunoOwnTokens);
-  let fromClaudeFile: ResolvedTokens | null = null;
-  const claudeFile = join(homedir(), ".claude", ".credentials.json");
-  if (existsSync(claudeFile)) {
-    try {
-      fromClaudeFile = parseSunoMcpOAuthJson(readFileSync(claudeFile, "utf-8"));
-    } catch {
-      // unreadable file — ignore
-    }
-  }
-  const agyFile = sunoAntigravityTokensPath();
-  const fromAgyFile = readWithCache(agyFile, parseSunoMcpOAuthJson);
-  return [fromOwn, fromClaudeFile, fromAgyFile];
-}
-
-function isSunoDiskTokenUnexpired(bestDisk: ResolvedTokens | null): boolean {
-  return bestDisk?.expiresAt !== undefined && bestDisk.expiresAt > Date.now();
-}
-
-/** Suno MCP OAuth token from quota-watch's own store, macOS Keychain (Claude Code),
- *  ~/.claude/.credentials.json, or Antigravity (~/.gemini/antigravity-cli/mcp_oauth_tokens.json).
- *  Skips Keychain probing while any disk store already holds an unexpired token
- *  (including inside the proactive refresh lead window); once expired or absent,
- *  compares expiresAt across all stores including Keychain so a fresh re-login wins. */
+/** Suno MCP OAuth token from quota-watch's own dedicated store ONLY
+ *  (`~/.quota-watch/suno-oauth.json`). Never reads Claude Code, Antigravity,
+ *  or macOS Keychain — Suno rotates single-use refresh tokens every 15 min,
+ *  so sharing tokens across clients kills whichever side refreshes second. */
 export function readSunoMcpCredentials(): ResolvedTokens | null {
-  const [fromOwn, fromClaudeFile, fromAgyFile] = readSunoDiskCredentials();
-  const bestDisk = pickFreshestTokens([fromOwn, fromClaudeFile, fromAgyFile]);
-  if (isSunoDiskTokenUnexpired(bestDisk)) {
-    return bestDisk;
-  }
-  const fromKeychain = readSunoKeychainCredentials();
-  return pickFreshestTokens([fromOwn, fromKeychain, fromClaudeFile, fromAgyFile]);
+  return readWithCache(sunoOwnTokensPath(), parseSunoOwnTokens);
 }
 
-/** Async counterpart of readSunoMcpCredentials — never blocks the event loop
- *  when macOS Keychain stalls. */
+/** Async counterpart of readSunoMcpCredentials. Pure local file read. */
 export async function readSunoMcpCredentialsAsync(): Promise<ResolvedTokens | null> {
-  const [fromOwn, fromClaudeFile, fromAgyFile] = readSunoDiskCredentials();
-  const bestDisk = pickFreshestTokens([fromOwn, fromClaudeFile, fromAgyFile]);
-  if (isSunoDiskTokenUnexpired(bestDisk)) {
-    return bestDisk;
-  }
-  const fromKeychain = await readSunoKeychainCredentialsAsync();
-  return pickFreshestTokens([fromOwn, fromKeychain, fromClaudeFile, fromAgyFile]);
+  return readSunoMcpCredentials();
 }
 
 /** Resolve latest tokens for a provider slug from its CLI file. null if unavailable. */
@@ -823,7 +699,7 @@ export function resolveCliTokens(providerSlug: string): ResolvedTokens | null {
 }
 
 /** Async counterpart of resolveCliTokens — uses non-blocking Keychain reads for
- *  macOS providers (claude, suno) so daemon polling never freezes the event loop. */
+ *  macOS providers (claude) so daemon polling never freezes the event loop. */
 export async function resolveCliTokensAsync(providerSlug: string): Promise<ResolvedTokens | null> {
   switch (providerSlug) {
     case "claude":

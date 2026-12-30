@@ -1,5 +1,14 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import {
+  existsSync,
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -19,20 +28,24 @@ vi.mock('node:child_process', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   execFile: securityMock.execFile,
   execFileSync: () => {
-    throw new Error('sync security should not be used by refresh');
+    throw new Error('sync security must never be called for Suno');
   },
 }));
 
 const { refreshAndPersist, lastRefreshFailure } = await import('../src/auth/refresh.js');
-const { readSunoMcpCredentialsAsync, invalidateSunoKeychainCache } = await import(
-  '../src/auth/credential-source.js'
-);
+const {
+  readSunoMcpCredentials,
+  readSunoMcpCredentialsAsync,
+  resolveCliTokens,
+  resolveCliTokensAsync,
+} = await import('../src/auth/credential-source.js');
 
 const AGY_PATH = () => join(testHome.value, '.gemini', 'antigravity-cli', 'mcp_oauth_tokens.json');
 const CLAUDE_PATH = () => join(testHome.value, '.claude', '.credentials.json');
+const CODEX_PATH = () => join(testHome.value, '.codex', 'auth.json');
 const OWN_PATH = () => join(testHome.value, '.quota-watch', 'suno-oauth.json');
 
-function writeAgy(refreshToken = 'agy-rt-0') {
+function writeExternalStores() {
   mkdirSync(join(testHome.value, '.gemini', 'antigravity-cli'), { recursive: true });
   writeFileSync(
     AGY_PATH(),
@@ -42,18 +55,15 @@ function writeAgy(refreshToken = 'agy-rt-0') {
         token_url: 'https://studio-api-prod.suno.com/api/v2/external/oauth/token/',
         auth_style: 1,
         token: {
-          access_token: 'agy-at-0',
+          access_token: 'agy-at-live',
           token_type: 'Bearer',
-          refresh_token: refreshToken,
+          refresh_token: 'agy-rt-live',
           expiry: '2030-01-01T00:00:00+09:00',
           expires_in: 900,
         },
       },
     }),
   );
-}
-
-function writeStaleClaude() {
   mkdirSync(join(testHome.value, '.claude'), { recursive: true });
   writeFileSync(
     CLAUDE_PATH(),
@@ -62,13 +72,48 @@ function writeStaleClaude() {
         'suno|9790ccd281e355c4': {
           serverName: 'suno',
           serverUrl: 'https://api.suno.com/mcp',
-          accessToken: 'old-at',
-          refreshToken: 'dead-rt',
+          accessToken: 'claude-at-live',
+          refreshToken: 'claude-rt-live',
           clientId: 'https://claude.ai/oauth/claude-code-client-metadata',
-          expiresAt: Date.parse('2026-11-16T02:06:05Z'),
+          expiresAt: Date.now() + 900_000,
         },
       },
     }),
+  );
+  mkdirSync(join(testHome.value, '.codex'), { recursive: true });
+  writeFileSync(
+    CODEX_PATH(),
+    JSON.stringify({
+      tokens: { access_token: 'codex-at-live', refresh_token: 'codex-rt-live' },
+    }),
+  );
+  securityMock.keychainBlob = JSON.stringify({
+    mcpOAuth: {
+      'suno|9790ccd281e355c4': {
+        serverName: 'suno',
+        serverUrl: 'https://api.suno.com/mcp',
+        accessToken: 'kc-at-live',
+        refreshToken: 'kc-rt-live',
+        clientId: 'https://claude.ai/oauth/claude-code-client-metadata',
+        expiresAt: Date.now() + 900_000,
+      },
+    },
+  });
+}
+
+function writeOwn(overrides: Record<string, unknown> = {}, mode = 0o600) {
+  mkdirSync(join(testHome.value, '.quota-watch'), { recursive: true });
+  writeFileSync(
+    OWN_PATH(),
+    JSON.stringify({
+      accessToken: 'own-at-0',
+      refreshToken: 'own-rt-0',
+      expiresAt: Date.now() + 60_000,
+      clientId: 'dcr-6f8lqqpCrfbinY9dSx3VLA',
+      serverUrl: 'https://api.suno.com/mcp',
+      ...overrides,
+    }),
+    { mode },
   );
 }
 
@@ -79,90 +124,32 @@ function tokenReply(body: object) {
   });
 }
 
-describe('refreshAndPersist("suno") — Antigravity token store', () => {
+describe('Suno strict token isolation (~/.quota-watch/suno-oauth.json only)', () => {
   beforeEach(() => {
-    testHome.value = mkdtempSync(join(tmpdir(), 'qw-suno-refresh-'));
-    invalidateSunoKeychainCache();
+    testHome.value = mkdtempSync(join(tmpdir(), 'qw-suno-isolated-'));
     securityMock.keychainBlob = null;
     securityMock.execFile.mockReset();
     securityMock.execFile.mockImplementation(
       (
-        file: string,
-        args: string[],
+        _file: string,
+        _args: string[],
         _opts: unknown,
         cb: (err: Error | null, stdout?: string, stderr?: string) => void,
       ) => {
-        if (file !== 'security') {
-          cb(new Error('unexpected binary'));
-          return;
-        }
-        if (args[0] === 'add-generic-password') {
-          securityMock.keychainBlob = args.at(-1) ?? null;
-          cb(null, '', '');
-          return;
-        }
-        if (args[0] === 'find-generic-password' && securityMock.keychainBlob) {
-          cb(null, args.includes('-w') ? securityMock.keychainBlob : '"acct"<blob>="yufo"\n', '');
-          return;
-        }
-        cb(new Error('no keychain in test'), '', 'could not be found');
+        cb(new Error('Keychain must never be probed for Suno'));
       },
     );
   });
+
   afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     rmSync(testHome.value, { recursive: true, force: true });
   });
 
-  it('prefers the fresher Antigravity login and writes the rotated token back in its nested shape', async () => {
-    writeAgy();
-    writeStaleClaude();
-    const fetchMock = vi.fn(async () =>
-      tokenReply({ access_token: 'agy-at-1', refresh_token: 'agy-rt-1', expires_in: 900 }),
-    );
-    vi.stubGlobal('fetch', fetchMock);
-
-    const refreshed = await refreshAndPersist('suno');
-
-    expect(refreshed).toMatchObject({ accessToken: 'agy-at-1', refreshToken: 'agy-rt-1' });
-    expect(fetchMock).toHaveBeenCalledOnce();
-    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
-    expect(url).toBe('https://studio-api-prod.suno.com/api/v2/external/oauth/token/');
-    const form = new URLSearchParams(String(init.body));
-    expect(form.get('grant_type')).toBe('refresh_token');
-    expect(form.get('refresh_token')).toBe('agy-rt-0');
-    expect(form.get('client_id')).toBe('https://antigravity.google/oauth/client-metadata.json');
-    expect(form.get('resource')).toBe('https://api.suno.com/mcp');
-
-    const saved = JSON.parse(readFileSync(AGY_PATH(), 'utf-8'))['https://api.suno.com/mcp'];
-    expect(saved.client_id).toBe('https://antigravity.google/oauth/client-metadata.json');
-    expect(saved.token).toMatchObject({
-      access_token: 'agy-at-1',
-      refresh_token: 'agy-rt-1',
-      token_type: 'Bearer',
-    });
-    expect(Date.parse(saved.token.expiry)).toBeGreaterThan(Date.now());
-    // the stale Claude Code file is left alone
-    const claude = JSON.parse(readFileSync(CLAUDE_PATH(), 'utf-8'));
-    expect(claude.mcpOAuth['suno|9790ccd281e355c4'].refreshToken).toBe('dead-rt');
-    const own = JSON.parse(readFileSync(OWN_PATH(), 'utf-8'));
-    expect(own).toMatchObject({ accessToken: 'agy-at-1', refreshToken: 'agy-rt-1' });
-  });
-
-  it('refreshes the durable quota-watch mirror first and keeps it when external stores vanish', async () => {
-    mkdirSync(join(testHome.value, '.quota-watch'), { recursive: true });
-    writeFileSync(
-      OWN_PATH(),
-      JSON.stringify({
-        accessToken: 'own-at-0',
-        refreshToken: 'own-rt-0',
-        expiresAt: Date.now() + 900_000,
-        clientId: 'https://claude.ai/oauth/claude-code-client-metadata',
-        serverUrl: 'https://api.suno.com/mcp',
-      }),
-    );
-    writeStaleClaude();
+  it('refreshes ONLY ~/.quota-watch/suno-oauth.json with its own DCR clientId, enforces 0600, and leaves external stores untouched', async () => {
+    writeOwn({}, 0o644);
+    writeExternalStores();
     const fetchMock = vi.fn(async () =>
       tokenReply({ access_token: 'own-at-1', refresh_token: 'own-rt-1', expires_in: 900 }),
     );
@@ -170,282 +157,244 @@ describe('refreshAndPersist("suno") — Antigravity token store', () => {
 
     const refreshed = await refreshAndPersist('suno');
     expect(refreshed).toMatchObject({ accessToken: 'own-at-1', refreshToken: 'own-rt-1' });
-    const form = new URLSearchParams(String((fetchMock.mock.calls[0]![1] as RequestInit).body));
+    expect(fetchMock).toHaveBeenCalledOnce();
+
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('https://studio-api-prod.suno.com/api/v2/external/oauth/token/');
+    const form = new URLSearchParams(String(init.body));
+    expect(form.get('grant_type')).toBe('refresh_token');
     expect(form.get('refresh_token')).toBe('own-rt-0');
-    const saved = JSON.parse(readFileSync(OWN_PATH(), 'utf-8'));
-    expect(saved).toMatchObject({ accessToken: 'own-at-1', refreshToken: 'own-rt-1' });
-    // stale external file untouched
-    expect(
-      JSON.parse(readFileSync(CLAUDE_PATH(), 'utf-8')).mcpOAuth['suno|9790ccd281e355c4'].refreshToken,
-    ).toBe('dead-rt');
-    // proactive refresh on a live own store must not touch macOS Keychain at all
+    expect(form.get('client_id')).toBe('dcr-6f8lqqpCrfbinY9dSx3VLA');
+    expect(form.get('resource')).toBe('https://api.suno.com/mcp');
+
+    const own = JSON.parse(readFileSync(OWN_PATH(), 'utf-8'));
+    expect(own).toMatchObject({
+      accessToken: 'own-at-1',
+      refreshToken: 'own-rt-1',
+      clientId: 'dcr-6f8lqqpCrfbinY9dSx3VLA',
+    });
+    expect(statSync(OWN_PATH()).mode & 0o777).toBe(0o600);
+
+    // External stores must remain 100% untouched and macOS Keychain never probed
+    expect(JSON.parse(readFileSync(AGY_PATH(), 'utf-8'))['https://api.suno.com/mcp'].token.refresh_token).toBe('agy-rt-live');
+    expect(JSON.parse(readFileSync(CLAUDE_PATH(), 'utf-8')).mcpOAuth['suno|9790ccd281e355c4'].refreshToken).toBe('claude-rt-live');
+    expect(JSON.parse(readFileSync(CODEX_PATH(), 'utf-8')).tokens.refresh_token).toBe('codex-rt-live');
     expect(securityMock.execFile).not.toHaveBeenCalled();
   });
 
-  it('records timeout failure without falling through to stale Claude file or Keychain', async () => {
-    mkdirSync(join(testHome.value, '.quota-watch'), { recursive: true });
-    writeFileSync(
-      OWN_PATH(),
-      JSON.stringify({
-        accessToken: 'own-at-0',
-        refreshToken: 'own-rt-0',
-        expiresAt: Date.now() + 60_000,
-        clientId: 'https://claude.ai/oauth/claude-code-client-metadata',
-        serverUrl: 'https://api.suno.com/mcp',
-      }),
-    );
-    writeStaleClaude();
-    const fetchMock = vi.fn(async () => {
-      const err = new Error('The operation was aborted due to timeout');
-      err.name = 'TimeoutError';
-      throw err;
+  it('maintains continuity across back-to-back rotations and invalidates stat cache immediately', async () => {
+    const customUrl = 'https://custom.suno.example/oauth/token/';
+    const customServer = 'https://custom.suno.example/mcp';
+    writeOwn({ tokenUrl: customUrl, serverUrl: customServer });
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        tokenReply({ access_token: 'own-at-1', refresh_token: 'own-rt-1', expires_in: 900 }),
+      )
+      .mockResolvedValueOnce(
+        tokenReply({ access_token: 'own-at-2', refresh_token: 'own-rt-2', expires_in: 900 }),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    // Prime read cache before rotation
+    expect(readSunoMcpCredentials()?.accessToken).toBe('own-at-0');
+
+    await refreshAndPersist('suno');
+    expect(readSunoMcpCredentials()?.accessToken).toBe('own-at-1');
+
+    await refreshAndPersist('suno');
+    expect(readSunoMcpCredentials()?.accessToken).toBe('own-at-2');
+
+    const [url2, init2] = fetchMock.mock.calls[1] as unknown as [string, RequestInit];
+    expect(url2).toBe(customUrl);
+    const form2 = new URLSearchParams(String(init2.body));
+    expect(form2.get('refresh_token')).toBe('own-rt-1');
+    expect(form2.get('client_id')).toBe('dcr-6f8lqqpCrfbinY9dSx3VLA');
+    expect(form2.get('resource')).toBe(customServer);
+    expect(JSON.parse(readFileSync(OWN_PATH(), 'utf-8'))).toMatchObject({
+      accessToken: 'own-at-2',
+      refreshToken: 'own-rt-2',
+      clientId: 'dcr-6f8lqqpCrfbinY9dSx3VLA',
+      serverUrl: customServer,
+      tokenUrl: customUrl,
     });
+  });
+
+  it('NEVER falls back to Claude Code, Antigravity, Codex, or Keychain when own token returns invalid_grant', async () => {
+    writeOwn({ refreshToken: 'own-dead-rt' });
+    writeExternalStores();
+    const fetchMock = vi.fn(async () =>
+      new Response(JSON.stringify({ error: 'invalid_grant' }), { status: 400 }),
+    );
     vi.stubGlobal('fetch', fetchMock);
 
     expect(await refreshAndPersist('suno')).toBeNull();
     expect(fetchMock).toHaveBeenCalledOnce();
     expect(securityMock.execFile).not.toHaveBeenCalled();
     expect(lastRefreshFailure('suno')).toMatchObject({
-      kind: 'timeout',
-      message: expect.stringContaining('timed out'),
+      kind: 'http',
+      status: 400,
+      errorCode: 'invalid_grant',
     });
+    expect(JSON.parse(readFileSync(AGY_PATH(), 'utf-8'))['https://api.suno.com/mcp'].token.refresh_token).toBe('agy-rt-live');
+    expect(JSON.parse(readFileSync(CLAUDE_PATH(), 'utf-8')).mcpOAuth['suno|9790ccd281e355c4'].refreshToken).toBe('claude-rt-live');
   });
 
-  it('falls back to macOS Keychain when a live own token returns invalid_grant', async () => {
-    mkdirSync(join(testHome.value, '.quota-watch'), { recursive: true });
-    writeFileSync(
-      OWN_PATH(),
-      JSON.stringify({
-        accessToken: 'own-at-0',
-        refreshToken: 'own-dead-rt',
-        expiresAt: Date.now() + 60_000,
-        clientId: 'https://claude.ai/oauth/claude-code-client-metadata',
-        serverUrl: 'https://api.suno.com/mcp',
-      }),
-    );
-    securityMock.keychainBlob = JSON.stringify({
-      mcpOAuth: {
-        'suno|9790ccd281e355c4': {
-          serverName: 'suno',
-          serverUrl: 'https://api.suno.com/mcp',
-          accessToken: 'kc-at-0',
-          refreshToken: 'kc-live-rt',
-          clientId: 'https://claude.ai/oauth/claude-code-client-metadata',
-          expiresAt: Date.now() + 300_000,
-        },
-      },
-    });
-    const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
-      const rt = new URLSearchParams(String(init.body)).get('refresh_token');
-      if (rt === 'kc-live-rt') {
-        return tokenReply({ access_token: 'kc-at-1', refresh_token: 'kc-rt-1', expires_in: 900 });
-      }
-      return new Response(JSON.stringify({ error: 'invalid_grant' }), { status: 400 });
-    });
+  it('NEVER reads or steals external stores when ~/.quota-watch/suno-oauth.json is missing, expired, or lacks clientId', async () => {
+    writeExternalStores();
+
+    // Missing own file
+    expect(readSunoMcpCredentials()).toBeNull();
+    expect(await readSunoMcpCredentialsAsync()).toBeNull();
+    expect(resolveCliTokens('suno')).toBeNull();
+    expect(await resolveCliTokensAsync('suno')).toBeNull();
+    const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
 
-    const refreshed = await refreshAndPersist('suno');
-    expect(refreshed).toMatchObject({ accessToken: 'kc-at-1', refreshToken: 'kc-rt-1' });
-    expect(lastRefreshFailure('suno')).toBeNull();
-    const own = JSON.parse(readFileSync(OWN_PATH(), 'utf-8'));
-    expect(own).toMatchObject({ accessToken: 'kc-at-1', refreshToken: 'kc-rt-1' });
-  });
-
-  it('prefers a fresh Keychain login up front once the own store is already expired', async () => {
-    mkdirSync(join(testHome.value, '.quota-watch'), { recursive: true });
-    writeFileSync(
-      OWN_PATH(),
-      JSON.stringify({
-        accessToken: 'own-old-at',
-        refreshToken: 'own-dead-rt',
-        expiresAt: Date.now() - 3600_000,
-        clientId: 'https://claude.ai/oauth/claude-code-client-metadata',
-        serverUrl: 'https://api.suno.com/mcp',
-      }),
-    );
-    securityMock.keychainBlob = JSON.stringify({
-      mcpOAuth: {
-        'suno|9790ccd281e355c4': {
-          serverName: 'suno',
-          serverUrl: 'https://api.suno.com/mcp',
-          accessToken: 'kc-fresh-at',
-          refreshToken: 'kc-fresh-rt',
-          clientId: 'https://claude.ai/oauth/claude-code-client-metadata',
-          expiresAt: Date.now() + 900_000,
-        },
-      },
-    });
-    const fetchMock = vi.fn(async () =>
-      tokenReply({ access_token: 'kc-at-2', refresh_token: 'kc-rt-2', expires_in: 900 }),
-    );
-    vi.stubGlobal('fetch', fetchMock);
-
-    const refreshed = await refreshAndPersist('suno');
-    expect(refreshed).toMatchObject({ accessToken: 'kc-at-2', refreshToken: 'kc-rt-2' });
-    expect(fetchMock).toHaveBeenCalledOnce();
-    const form = new URLSearchParams(String((fetchMock.mock.calls[0]![1] as RequestInit).body));
-    expect(form.get('refresh_token')).toBe('kc-fresh-rt');
-  });
-
-  it('leaves Antigravity file alone when it rotated the token mid-flight', async () => {
-    writeAgy();
-    const fetchMock = vi.fn(async () => {
-      writeAgy('agy-rt-other');
-      return tokenReply({ access_token: 'agy-at-1', refresh_token: 'agy-rt-1', expires_in: 900 });
-    });
-    vi.stubGlobal('fetch', fetchMock);
-
-    const refreshed = await refreshAndPersist('suno');
-    expect(refreshed?.accessToken).toBe('agy-at-1');
-    const saved = JSON.parse(readFileSync(AGY_PATH(), 'utf-8'))['https://api.suno.com/mcp'];
-    expect(saved.token.access_token).toBe('agy-at-0');
-    expect(saved.token.refresh_token).toBe('agy-rt-other');
-  });
-
-  it('readSunoMcpCredentialsAsync skips Keychain while own token is unexpired (including proactive window) and probes once expired', async () => {
-    mkdirSync(join(testHome.value, '.quota-watch'), { recursive: true });
-    // Inside the 120s proactive refresh lead window (expires in 60s), still unexpired:
-    // must NOT probe macOS Keychain before sunoProvider triggers proactive refresh.
-    writeFileSync(
-      OWN_PATH(),
-      JSON.stringify({
-        accessToken: 'own-live-at',
-        refreshToken: 'own-live-rt',
-        expiresAt: Date.now() + 60_000,
-        clientId: 'https://claude.ai/oauth/claude-code-client-metadata',
-        serverUrl: 'https://api.suno.com/mcp',
-      }),
-    );
-    const live = await readSunoMcpCredentialsAsync();
-    expect(live?.accessToken).toBe('own-live-at');
-    expect(securityMock.execFile).not.toHaveBeenCalled();
-
-    // Once the own token is actually expired (<= Date.now()), Keychain is probed asynchronously so a fresh re-login wins.
-    writeFileSync(
-      OWN_PATH(),
-      JSON.stringify({
-        accessToken: 'own-expiring-at',
-        refreshToken: 'own-expiring-rt',
-        expiresAt: Date.now() - 10_000,
-        clientId: 'https://claude.ai/oauth/claude-code-client-metadata',
-        serverUrl: 'https://api.suno.com/mcp',
-      }),
-    );
-    const { utimesSync } = await import('node:fs');
-    const future = new Date(Date.now() + 5000);
-    utimesSync(OWN_PATH(), future, future);
-
-    securityMock.keychainBlob = JSON.stringify({
-      mcpOAuth: {
-        'suno|9790ccd281e355c4': {
-          serverName: 'suno',
-          serverUrl: 'https://api.suno.com/mcp',
-          accessToken: 'kc-newer-at',
-          refreshToken: 'kc-newer-rt',
-          clientId: 'https://claude.ai/oauth/claude-code-client-metadata',
-          expiresAt: Date.now() + 900_000,
-        },
-      },
-    });
-    const recovered = await readSunoMcpCredentialsAsync();
-    expect(recovered?.accessToken).toBe('kc-newer-at');
-    expect(securityMock.execFile).toHaveBeenCalled();
-  });
-
-  it('keeps Antigravity file in sync across a second rotation when agy and own tie on expiresAt', async () => {
-    writeAgy('agy-rt-0');
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(
-        tokenReply({ access_token: 'agy-at-1', refresh_token: 'agy-rt-1', expires_in: 900 }),
-      )
-      .mockResolvedValueOnce(
-        tokenReply({ access_token: 'agy-at-2', refresh_token: 'agy-rt-2', expires_in: 900 }),
-      );
-    vi.stubGlobal('fetch', fetchMock);
-
-    await refreshAndPersist('suno');
-    await refreshAndPersist('suno');
-
-    const savedAgy = JSON.parse(readFileSync(AGY_PATH(), 'utf-8'))['https://api.suno.com/mcp'];
-    const savedOwn = JSON.parse(readFileSync(OWN_PATH(), 'utf-8'));
-    expect(savedAgy.token).toMatchObject({ access_token: 'agy-at-2', refresh_token: 'agy-rt-2' });
-    expect(savedOwn).toMatchObject({ accessToken: 'agy-at-2', refreshToken: 'agy-rt-2' });
-  });
-
-  it('overwrites a revoked future-expiry own mirror on fallback recovery and surfaces fallback timeout over stale invalid_grant', async () => {
-    mkdirSync(join(testHome.value, '.quota-watch'), { recursive: true });
-    writeFileSync(
-      OWN_PATH(),
-      JSON.stringify({
-        accessToken: 'own-revoked-at',
-        refreshToken: 'own-revoked-rt',
-        expiresAt: Date.now() + 3600_000,
-        clientId: 'https://antigravity.google/oauth/client-metadata.json',
-        serverUrl: 'https://api.suno.com/mcp',
-      }),
-    );
-    securityMock.keychainBlob = JSON.stringify({
-      mcpOAuth: {
-        'suno|9790ccd281e355c4': {
-          serverName: 'suno',
-          serverUrl: 'https://api.suno.com/mcp',
-          accessToken: 'kc-at-0',
-          refreshToken: 'kc-live-rt',
-          expiresAt: Date.now() + 300_000,
-        },
-      },
-    });
-    // First test: own gets 400 invalid_grant, fallback keychain hits TimeoutError -> must surface timeout
-    const timeoutFetch = vi.fn(async (_url: string, init: RequestInit) => {
-      const rt = new URLSearchParams(String(init.body)).get('refresh_token');
-      if (rt === 'own-revoked-rt') {
-        return new Response(JSON.stringify({ error: 'invalid_grant' }), { status: 400 });
-      }
-      const err = new Error('The operation was aborted due to timeout');
-      err.name = 'TimeoutError';
-      throw err;
-    });
-    vi.stubGlobal('fetch', timeoutFetch);
     expect(await refreshAndPersist('suno')).toBeNull();
-    expect(lastRefreshFailure('suno')?.kind).toBe('timeout');
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(securityMock.execFile).not.toHaveBeenCalled();
+    expect(lastRefreshFailure('suno')?.kind).toBe('no_refresh_token');
 
-    // Second test: fallback keychain succeeds with shorter expires_in (900s < 3600s) and omits clientId ->
-    // mirror must be overwritten with the new token AND the Claude Code clientId used in the exchange.
-    const recoverFetch = vi.fn(async (_url: string, init: RequestInit) => {
-      const rt = new URLSearchParams(String(init.body)).get('refresh_token');
-      if (rt === 'kc-live-rt') {
-        return tokenReply({ access_token: 'kc-at-new', refresh_token: 'kc-rt-new', expires_in: 900 });
-      }
-      return new Response(JSON.stringify({ error: 'invalid_grant' }), { status: 400 });
-    });
-    vi.stubGlobal('fetch', recoverFetch);
-    const recovered = await refreshAndPersist('suno');
-    expect(recovered).toMatchObject({ accessToken: 'kc-at-new', refreshToken: 'kc-rt-new' });
-    const own = JSON.parse(readFileSync(OWN_PATH(), 'utf-8'));
-    expect(own).toMatchObject({
-      accessToken: 'kc-at-new',
-      refreshToken: 'kc-rt-new',
-      clientId: 'https://claude.ai/oauth/claude-code-client-metadata',
-    });
+    // Missing clientId fails explicitly without falling back to Claude Code's clientId
+    mkdirSync(join(testHome.value, '.quota-watch'), { recursive: true });
+    writeFileSync(
+      OWN_PATH(),
+      JSON.stringify({ accessToken: 'own-no-cid', refreshToken: 'own-rt-no-cid', expiresAt: Date.now() - 10_000 }),
+    );
+    expect(await refreshAndPersist('suno')).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(lastRefreshFailure('suno')?.message).toContain('clientId');
+
+    // Expired own file: credential reader returns own file only (never shadows with external stores)
+    writeOwn({ accessToken: 'own-old-at', refreshToken: 'own-old-rt', expiresAt: Date.now() - 60_000 });
+    expect(readSunoMcpCredentials()?.accessToken).toBe('own-old-at');
+    expect((await readSunoMcpCredentialsAsync())?.accessToken).toBe('own-old-at');
+    expect(securityMock.execFile).not.toHaveBeenCalled();
   });
 
-  it('treats HTTP 502 as transient (no Keychain fallback) and classifies non-JSON 200 as invalid_response', async () => {
+  it('enforces strict CAS on mid-flight replacement, deletion, truncated JSON, and cleared refreshToken', async () => {
+    // 1. Mid-flight replacement
+    writeOwn({ refreshToken: 'own-rt-0' });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        writeOwn({ accessToken: 'fresh-at', refreshToken: 'fresh-rt', clientId: 'dcr-new' });
+        return tokenReply({ access_token: 'own-at-1', refresh_token: 'own-rt-1', expires_in: 900 });
+      }),
+    );
+    expect((await refreshAndPersist('suno'))?.accessToken).toBe('own-at-1');
+    expect(JSON.parse(readFileSync(OWN_PATH(), 'utf-8'))).toMatchObject({
+      accessToken: 'fresh-at',
+      refreshToken: 'fresh-rt',
+      clientId: 'dcr-new',
+    });
+
+    // 2. Mid-flight deletion: must NOT resurrect deleted file
+    writeOwn({ refreshToken: 'own-rt-del' });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        unlinkSync(OWN_PATH());
+        return tokenReply({ access_token: 'own-at-del', refresh_token: 'own-rt-del-next', expires_in: 900 });
+      }),
+    );
+    expect((await refreshAndPersist('suno'))?.accessToken).toBe('own-at-del');
+    expect(existsSync(OWN_PATH())).toBe(false);
+
+    // 3. Mid-flight truncated/partial JSON: must NOT clobber concurrent rewrite
+    writeOwn({ refreshToken: 'own-rt-trunc' });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        writeFileSync(OWN_PATH(), '{"refreshToken":');
+        return tokenReply({ access_token: 'own-at-trunc', refresh_token: 'own-rt-trunc-next', expires_in: 900 });
+      }),
+    );
+    expect((await refreshAndPersist('suno'))?.accessToken).toBe('own-at-trunc');
+    expect(readFileSync(OWN_PATH(), 'utf-8')).toBe('{"refreshToken":');
+
+    // 4. Mid-flight cleared refreshToken: must NOT overwrite
+    writeOwn({ refreshToken: 'own-rt-clear' });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        writeOwn({ refreshToken: '' });
+        return tokenReply({ access_token: 'own-at-clear', refresh_token: 'own-rt-clear-next', expires_in: 900 });
+      }),
+    );
+    expect((await refreshAndPersist('suno'))?.accessToken).toBe('own-at-clear');
+    expect(JSON.parse(readFileSync(OWN_PATH(), 'utf-8')).refreshToken).toBe('');
+  });
+
+  it('normalizes snake_case-seeded files, strips stale aliases, and prevents empty camelCase shadowing', async () => {
     mkdirSync(join(testHome.value, '.quota-watch'), { recursive: true });
     writeFileSync(
       OWN_PATH(),
       JSON.stringify({
-        accessToken: 'own-at-0',
-        refreshToken: 'own-rt-0',
-        expiresAt: Date.now() + 60_000,
-        clientId: 'https://claude.ai/oauth/claude-code-client-metadata',
-        serverUrl: 'https://api.suno.com/mcp',
+        accessToken: '',
+        access_token: 'snake-at-0',
+        refreshToken: '',
+        refresh_token: 'snake-rt-0',
+        expires_at: Math.floor((Date.now() + 60_000) / 1000),
+        expires_in: 900,
+        clientId: '',
+        client_id: 'dcr-snake-client',
+        server_url: 'https://api.suno.com/mcp',
+        token_url: 'https://studio-api-prod.suno.com/api/v2/external/oauth/token/',
+        note: 'keep-custom-field',
       }),
     );
-    writeStaleClaude();
+    const resolved = readSunoMcpCredentials();
+    expect(resolved).toMatchObject({
+      accessToken: 'snake-at-0',
+      refreshToken: 'snake-rt-0',
+      extra: {
+        clientId: 'dcr-snake-client',
+        serverUrl: 'https://api.suno.com/mcp',
+        tokenUrl: 'https://studio-api-prod.suno.com/api/v2/external/oauth/token/',
+      },
+    });
+
+    const fetchMock = vi.fn(async () =>
+      tokenReply({ access_token: 'snake-at-1', refresh_token: 'snake-rt-1', expires_in: 900 }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const refreshed = await refreshAndPersist('suno');
+    expect(refreshed).toMatchObject({ accessToken: 'snake-at-1', refreshToken: 'snake-rt-1' });
+    const form = new URLSearchParams(String((fetchMock.mock.calls[0]![1] as RequestInit).body));
+    expect(form.get('client_id')).toBe('dcr-snake-client');
+
+    const onDisk = JSON.parse(readFileSync(OWN_PATH(), 'utf-8')) as Record<string, unknown>;
+    expect(onDisk).toMatchObject({
+      accessToken: 'snake-at-1',
+      refreshToken: 'snake-rt-1',
+      clientId: 'dcr-snake-client',
+      serverUrl: 'https://api.suno.com/mcp',
+      note: 'keep-custom-field',
+    });
+    for (const stale of ['access_token', 'refresh_token', 'expires_at', 'expiry', 'expires_in', 'client_id', 'server_url', 'token_url']) {
+      expect(onDisk[stale]).toBeUndefined();
+    }
+  });
+
+  it('classifies TimeoutError, HTTP 502, non-JSON 200, and preserves refresh_token on empty rotation', async () => {
+    writeOwn();
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        const err = new Error('The operation was aborted due to timeout');
+        err.name = 'TimeoutError';
+        throw err;
+      }),
+    );
+    expect(await refreshAndPersist('suno')).toBeNull();
+    expect(lastRefreshFailure('suno')).toMatchObject({ kind: 'timeout' });
+
     vi.stubGlobal('fetch', vi.fn(async () => new Response('Bad Gateway', { status: 502 })));
     expect(await refreshAndPersist('suno')).toBeNull();
-    expect(securityMock.execFile).not.toHaveBeenCalled();
     expect(lastRefreshFailure('suno')).toMatchObject({ kind: 'http', status: 502 });
 
     vi.stubGlobal('fetch', vi.fn(async () => new Response('<html>oops</html>', { status: 200 })));
@@ -455,9 +404,10 @@ describe('refreshAndPersist("suno") — Antigravity token store', () => {
     // Empty refresh_token string must not wipe the existing refresh token
     vi.stubGlobal(
       'fetch',
-      vi.fn(async () => tokenReply({ access_token: 'own-at-1', refresh_token: '', expires_in: 900 })),
+      vi.fn(async () => tokenReply({ access_token: 'own-at-kept', refresh_token: '', expires_in: 900 })),
     );
     const kept = await refreshAndPersist('suno');
-    expect(kept).toMatchObject({ accessToken: 'own-at-1', refreshToken: 'own-rt-0' });
+    expect(kept).toMatchObject({ accessToken: 'own-at-kept', refreshToken: 'own-rt-0' });
+    expect(JSON.parse(readFileSync(OWN_PATH(), 'utf-8')).refreshToken).toBe('own-rt-0');
   });
 });

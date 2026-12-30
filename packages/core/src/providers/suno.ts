@@ -2,13 +2,11 @@
  * suno.ts — Suno Pro/Premier music generation & monthly download credits via
  * the official Suno MCP server (`https://api.suno.com/mcp`).
  *
- * Reuses the official Suno MCP OAuth token stored by Claude Code (in
- * `~/.claude/.credentials.json` or macOS Keychain `Claude Code-credentials`
- * under `mcpOAuth["suno|..."]`) or by Antigravity
- * (`~/.gemini/antigravity-cli/mcp_oauth_tokens.json`,
- * `{"https://api.suno.com/mcp": {token: {access_token, refresh_token, expiry}}}`).
- * The freshest store wins; proactive token refresh runs through `refresh.ts`
- * (writing back to whichever store it refreshed) against
+ * Reads ONLY quota-watch's own standalone OAuth token file
+ * (`~/.quota-watch/suno-oauth.json`). Suno issues 15-minute single-use rotating
+ * refresh tokens, so quota-watch never shares or touches external Claude Code,
+ * Codex, or Antigravity credential stores. Proactive token refresh runs through
+ * `refresh.ts` against
  * `https://studio-api-prod.suno.com/api/v2/external/oauth/token/` with RFC 8707
  * `resource=https://api.suno.com/mcp`.
  *
@@ -262,7 +260,7 @@ export const sunoProvider: ProviderAdapter = {
         'suno',
         config,
         'not_configured',
-        'Suno MCP OAuth login not found — sign in via `/mcp` in Claude Code or Antigravity (https://api.suno.com/mcp)',
+        'Suno MCP OAuth token not found in ~/.quota-watch/suno-oauth.json (standalone token required; never shared with Claude Code / Codex / Antigravity)',
       );
     }
 

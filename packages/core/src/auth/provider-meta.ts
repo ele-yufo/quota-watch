@@ -219,7 +219,7 @@ export const PROVIDER_AUTH_META: ProviderAuthMeta[] = [
     dispatchable: false,
     nonDispatchReason: "not a model-dispatch channel — quota is Suno music generation & download credits",
     cliSource: "suno-mcp",
-    cliLoginHint: "在 Claude Code 或 Antigravity 的 MCP 里登录一次 Suno（https://api.suno.com/mcp）",
+    cliLoginHint: "为 quota-watch 单独签发 Suno MCP OAuth 令牌并写入 ~/.quota-watch/suno-oauth.json（切勿与 Claude Code / Codex / Antigravity 共用，15 分钟单次轮换会互杀）",
   },
   {
     slug: "colab",
