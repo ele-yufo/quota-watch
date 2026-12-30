@@ -17,6 +17,7 @@ import {
   type TokenTotals,
   type TokenUsageSummary,
 } from "./token-ledger.js";
+import { costToEquivalentTokens, estimateTokenCostUsd } from "./token-pricing.js";
 
 export type { ProviderConfig, UsageSnapshot } from "./types.js";
 
@@ -1036,106 +1037,220 @@ export class QuotaDB {
       COUNT(*) AS calls
     `;
 
-    // Execute all aggregation queries inside a single deferred read transaction
-    // so totals, byProvider, byModel, byDay, byProject, and byHost share one
-    // consistent WAL snapshot even while concurrent writes commit.
+    // Execute all aggregation inside a single deferred read transaction with ONE
+    // grouped table scan so totals, byProvider, byModel, byDay, byProject, and
+    // byHost share a single WAL snapshot with zero redundant temp B-trees.
+    // Model-level grouping computes exact public API-equivalent USD cost and
+    // cost-normalized equivalent tokens ($1/M eq. tok) without scanning raw rows
+    // in JS; independent bucket rounding stays within ±N/2 eq. tokens of totals.
+    type RawCounts = {
+      inputTokens: number;
+      outputTokens: number;
+      cacheReadTokens: number;
+      cacheWriteTokens: number;
+      reasoningTokens: number;
+      totalTokens: number;
+      calls: number;
+    };
+    const roundUsd = (usd: number) => Math.round(usd * 10000) / 10000;
+    const emptyRaw = (): RawCounts => ({
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      reasoningTokens: 0,
+      totalTokens: 0,
+      calls: 0,
+    });
+    const addRaw = (acc: RawCounts, r: RawCounts) => {
+      acc.inputTokens += r.inputTokens;
+      acc.outputTokens += r.outputTokens;
+      acc.cacheReadTokens += r.cacheReadTokens;
+      acc.cacheWriteTokens += r.cacheWriteTokens;
+      acc.reasoningTokens += r.reasoningTokens;
+      acc.totalTokens += r.totalTokens;
+      acc.calls += r.calls;
+    };
+    const finalize = (raw: RawCounts, costUsd: number): TokenTotals => ({
+      ...raw,
+      estimatedCostUsd: roundUsd(costUsd),
+      equivalentTokens: costToEquivalentTokens(costUsd),
+    });
+
+    // Retain the union of top-N by raw totalTokens AND top-N by equivalentTokens
+    // so high-cost / lower-raw models or projects (e.g. Claude Opus) are never
+    // silently dropped when a client switches to equivalent-cost sorting.
+    const keepTopUnion = <T extends TokenTotals>(
+      items: T[],
+      limit: number,
+      cmpRaw: (a: T, b: T) => number,
+      cmpEq: (a: T, b: T) => number,
+    ): T[] => {
+      if (items.length <= limit) return [...items].sort(cmpRaw);
+      const byRaw = [...items].sort(cmpRaw).slice(0, limit);
+      const byEq = [...items].sort(cmpEq).slice(0, limit);
+      const kept = new Set<T>(byRaw);
+      for (const item of byEq) kept.add(item);
+      return Array.from(kept).sort(cmpRaw);
+    };
+
     return this.db.transaction(() => {
-      const totals = (this.db
-        .prepare(`SELECT ${sumCols} FROM token_events ${whereSql}`)
-        .get(...params) as TokenTotals | undefined) ?? {
-        inputTokens: 0,
-        outputTokens: 0,
-        cacheReadTokens: 0,
-        cacheWriteTokens: 0,
-        reasoningTokens: 0,
-        totalTokens: 0,
-        calls: 0,
-      };
-
-      const byProviderRows = this.db
+      const groupedRows = this.db
         .prepare(
-          `SELECT provider, ${sumCols}
-           FROM token_events ${whereSql}
-           GROUP BY provider
-           ORDER BY totalTokens DESC, provider ASC`,
-        )
-        .all(...params) as Array<TokenTotals & { provider: string }>;
-
-      const byProvider = byProviderRows.map((r) => ({
-        ...r,
-        displayName: providerDisplayName(r.provider),
-      }));
-
-      const byModel = this.db
-        .prepare(
-          `SELECT provider, COALESCE(model, 'unknown') AS model, ${sumCols}
-           FROM token_events ${whereSql}
-           GROUP BY provider, COALESCE(model, 'unknown')
-           ORDER BY totalTokens DESC, model ASC
-           LIMIT 40`,
-        )
-        .all(...params) as Array<TokenTotals & { provider: string; model: string }>;
-
-      // Daily buckets (shifted to caller's local timezone) + per-provider breakdown per day
-      const dayRows = this.db
-        .prepare(
-          `SELECT strftime('%Y-%m-%d', datetime(timestamp, ?)) AS day, ${sumCols}
-           FROM token_events ${whereSql}
-           GROUP BY day
-           ORDER BY day ASC`,
-        )
-        .all(tzMod, ...params) as Array<TokenTotals & { day: string }>;
-
-      const dayProvRows = this.db
-        .prepare(
-          `SELECT strftime('%Y-%m-%d', datetime(timestamp, ?)) AS day, provider,
-                  COALESCE(SUM(total_tokens), 0) AS totalTokens
-           FROM token_events ${whereSql}
-           GROUP BY day, provider`,
-        )
-        .all(tzMod, ...params) as Array<{ day: string; provider: string; totalTokens: number }>;
-
-      const dayProvMap = new Map<string, Record<string, number>>();
-      for (const r of dayProvRows) {
-        let bucket = dayProvMap.get(r.day);
-        if (!bucket) {
-          bucket = {};
-          dayProvMap.set(r.day, bucket);
-        }
-        bucket[r.provider] = r.totalTokens;
-      }
-      const byDay = dayRows
-        .filter((r) => Boolean(r.day))
-        .map((r) => ({
-          ...r,
-          byProvider: dayProvMap.get(r.day) ?? {},
-        }));
-
-      const projectRows = this.db
-        .prepare(
-          `SELECT COALESCE(project, '(unknown)') AS project,
-                  GROUP_CONCAT(DISTINCT provider) AS providersCsv,
+          `SELECT strftime('%Y-%m-%d', datetime(timestamp, ?)) AS day,
+                  host,
+                  COALESCE(project, '(unknown)') AS project,
+                  provider,
+                  COALESCE(model, 'unknown') AS model,
+                  MAX(timestamp) AS lastEventAt,
                   ${sumCols}
            FROM token_events ${whereSql}
-           GROUP BY COALESCE(project, '(unknown)')
-           ORDER BY totalTokens DESC, project ASC
-           LIMIT 25`,
+           GROUP BY 1, 2, 3, 4, 5`,
         )
-        .all(...params) as Array<TokenTotals & { project: string; providersCsv: string | null }>;
+        .all(tzMod, ...params) as Array<
+        RawCounts & {
+          day: string | null;
+          host: string;
+          project: string;
+          provider: string;
+          model: string;
+          lastEventAt: string | null;
+        }
+      >;
 
-      const byProject = projectRows.map(({ providersCsv, ...rest }) => ({
-        ...rest,
-        providers: providersCsv ? providersCsv.split(",").filter(Boolean).sort() : [],
+      const totalRaw = emptyRaw();
+      let totalUsd = 0;
+      const provMap = new Map<string, { raw: RawCounts; usd: number }>();
+      const modelMap = new Map<string, { provider: string; model: string; raw: RawCounts; usd: number }>();
+      const dayMap = new Map<
+        string,
+        {
+          raw: RawCounts;
+          usd: number;
+          byProvider: Record<string, number>;
+          byProviderUsd: Record<string, number>;
+        }
+      >();
+      const projMap = new Map<string, { raw: RawCounts; usd: number; providers: Set<string> }>();
+      const hostMap = new Map<string, { raw: RawCounts; usd: number; lastEventAt: string | null }>();
+
+      for (const r of groupedRows) {
+        const usd = estimateTokenCostUsd(r.provider, r.model, r);
+        addRaw(totalRaw, r);
+        totalUsd += usd;
+
+        let p = provMap.get(r.provider);
+        if (!p) {
+          p = { raw: emptyRaw(), usd: 0 };
+          provMap.set(r.provider, p);
+        }
+        addRaw(p.raw, r);
+        p.usd += usd;
+
+        const mKey = `${r.provider}\0${r.model}`;
+        let m = modelMap.get(mKey);
+        if (!m) {
+          m = { provider: r.provider, model: r.model, raw: emptyRaw(), usd: 0 };
+          modelMap.set(mKey, m);
+        }
+        addRaw(m.raw, r);
+        m.usd += usd;
+
+        if (r.day) {
+          let d = dayMap.get(r.day);
+          if (!d) {
+            d = { raw: emptyRaw(), usd: 0, byProvider: {}, byProviderUsd: {} };
+            dayMap.set(r.day, d);
+          }
+          addRaw(d.raw, r);
+          d.usd += usd;
+          d.byProvider[r.provider] = (d.byProvider[r.provider] ?? 0) + r.totalTokens;
+          d.byProviderUsd[r.provider] = (d.byProviderUsd[r.provider] ?? 0) + usd;
+        }
+
+        let pr = projMap.get(r.project);
+        if (!pr) {
+          pr = { raw: emptyRaw(), usd: 0, providers: new Set() };
+          projMap.set(r.project, pr);
+        }
+        addRaw(pr.raw, r);
+        pr.usd += usd;
+        pr.providers.add(r.provider);
+
+        let h = hostMap.get(r.host);
+        if (!h) {
+          h = { raw: emptyRaw(), usd: 0, lastEventAt: r.lastEventAt };
+          hostMap.set(r.host, h);
+        }
+        addRaw(h.raw, r);
+        h.usd += usd;
+        if (r.lastEventAt && (!h.lastEventAt || r.lastEventAt > h.lastEventAt)) {
+          h.lastEventAt = r.lastEventAt;
+        }
+      }
+
+      const totals = finalize(totalRaw, totalUsd);
+
+      const byProvider = Array.from(provMap.entries())
+        .map(([provider, acc]) => ({
+          provider,
+          displayName: providerDisplayName(provider),
+          ...finalize(acc.raw, acc.usd),
+        }))
+        .sort((a, b) => b.totalTokens - a.totalTokens || a.provider.localeCompare(b.provider));
+
+      const byModelAll = Array.from(modelMap.values()).map((acc) => ({
+        provider: acc.provider,
+        model: acc.model,
+        ...finalize(acc.raw, acc.usd),
       }));
+      const byModel = keepTopUnion(
+        byModelAll,
+        40,
+        (a, b) =>
+          b.totalTokens - a.totalTokens ||
+          a.model.localeCompare(b.model) ||
+          a.provider.localeCompare(b.provider),
+        (a, b) =>
+          b.equivalentTokens - a.equivalentTokens ||
+          a.model.localeCompare(b.model) ||
+          a.provider.localeCompare(b.provider),
+      );
 
-      const byHost = this.db
-        .prepare(
-          `SELECT host, MAX(timestamp) AS lastEventAt, ${sumCols}
-           FROM token_events ${whereSql}
-           GROUP BY host
-           ORDER BY totalTokens DESC, host ASC`,
-        )
-        .all(...params) as Array<TokenTotals & { host: string; lastEventAt: string | null }>;
+      const byDay = Array.from(dayMap.entries())
+        .sort((a, b) => a[0].localeCompare(b[0]))
+        .map(([day, acc]) => {
+          const byProviderEquivalent: Record<string, number> = {};
+          for (const [prov, usd] of Object.entries(acc.byProviderUsd)) {
+            byProviderEquivalent[prov] = costToEquivalentTokens(usd);
+          }
+          return {
+            day,
+            ...finalize(acc.raw, acc.usd),
+            byProvider: acc.byProvider,
+            byProviderEquivalent,
+          };
+        });
+
+      const byProjectAll = Array.from(projMap.entries()).map(([project, acc]) => ({
+        project,
+        providers: Array.from(acc.providers).sort(),
+        ...finalize(acc.raw, acc.usd),
+      }));
+      const byProject = keepTopUnion(
+        byProjectAll,
+        25,
+        (a, b) => b.totalTokens - a.totalTokens || a.project.localeCompare(b.project),
+        (a, b) => b.equivalentTokens - a.equivalentTokens || a.project.localeCompare(b.project),
+      );
+
+      const byHost = Array.from(hostMap.entries())
+        .map(([host, acc]) => ({
+          host,
+          lastEventAt: acc.lastEventAt,
+          ...finalize(acc.raw, acc.usd),
+        }))
+        .sort((a, b) => b.totalTokens - a.totalTokens || a.host.localeCompare(b.host));
 
       const allHostsRows = this.db
         .prepare(`SELECT DISTINCT host FROM token_events ORDER BY host ASC`)

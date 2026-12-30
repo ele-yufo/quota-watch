@@ -628,7 +628,8 @@ export function createMcpServer(
         'LLM token consumption aggregated across all tracked hosts and local CLI/agent logs ' +
         '(Claude, Codex, Antigravity, GLM, Command Code, OpenCode Go, Kimi, Grok). Returns totals, ' +
         'daily trend, per-provider, per-model, per-project, and per-host breakdowns (with fresh input, ' +
-        'output, cache read/write, and reasoning counts).',
+        'output, cache read/write, reasoning counts, cost-normalized equivalent tokens, and estimated ' +
+        'public API-equivalent USD cost).',
       inputSchema: {
         range: z
           .enum(['today', '7d', '30d', 'all'])

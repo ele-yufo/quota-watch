@@ -91,17 +91,21 @@ export function tokensCommand(program: Command): void {
             totals.cacheWriteTokens > 0 ? ` · write ${formatTokens(totals.cacheWriteTokens)}` : '';
           console.log(
             `  Total: ${chalk.bold.cyan(formatTokens(totals.totalTokens))}  ` +
+              `Eq: ${chalk.bold.green(formatTokens(totals.equivalentTokens))} ` +
+              chalk.dim(`(~$${totals.estimatedCostUsd.toFixed(2)} API eq.)  `) +
               chalk.dim(
                 `(in ${formatTokens(totals.inputTokens)} · out ${formatTokens(totals.outputTokens)} · cache ${formatTokens(totals.cacheReadTokens)} [${pct(totals.cacheReadTokens, totalInputPool)} hit]${writePart} · ${totals.calls.toLocaleString()} turns)`,
               ),
           );
 
-          // By Provider
+          // By Provider (ranked by Equivalent Tokens / API-equivalent value to match leading columns)
           const pTable = new Table({
             head: [
               chalk.cyan('Provider'),
-              chalk.cyan('Total'),
-              chalk.cyan('Share'),
+              chalk.cyan('Eq. Tokens'),
+              chalk.cyan('API Eq.'),
+              chalk.cyan('Eq. Share'),
+              chalk.cyan('Raw Total'),
               chalk.cyan('Input'),
               chalk.cyan('Output'),
               chalk.cyan('Cache Read'),
@@ -110,11 +114,16 @@ export function tokensCommand(program: Command): void {
             ],
             style: { head: [], border: [] },
           });
-          for (const row of summary.byProvider) {
+          const providersByEq = [...summary.byProvider].sort(
+            (a, b) => b.equivalentTokens - a.equivalentTokens || b.totalTokens - a.totalTokens,
+          );
+          for (const row of providersByEq) {
             pTable.push([
               chalk.bold(row.displayName),
+              formatTokens(row.equivalentTokens),
+              `$${row.estimatedCostUsd.toFixed(2)}`,
+              pct(row.equivalentTokens, totals.equivalentTokens),
               formatTokens(row.totalTokens),
-              pct(row.totalTokens, totals.totalTokens),
               formatTokens(row.inputTokens),
               formatTokens(row.outputTokens),
               formatTokens(row.cacheReadTokens),

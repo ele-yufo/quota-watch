@@ -102,3 +102,12 @@ export {
   type TokenIngestState,
   type TokenIngestResult,
 } from './token-ledger.js';
+export {
+  EQUIVALENT_TOKEN_USD_PER_M,
+  resolveModelPricing,
+  estimateTokenCostUsd,
+  costToEquivalentTokens,
+  computeEquivalentMetrics,
+  type ModelPricing,
+  type TokenCountsForPricing,
+} from './token-pricing.js';

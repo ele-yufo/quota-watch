@@ -44,3 +44,6 @@ android/.kotlin/
 .playwright-mcp/
 __pycache__/
 *.pyc
+
+# Local product-craft design workspace (third-party base shots & personal live snapshots)
+design/

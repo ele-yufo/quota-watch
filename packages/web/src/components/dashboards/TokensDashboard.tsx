@@ -60,8 +60,11 @@ function buildCalendarSeries(
     cacheWriteTokens: 0,
     reasoningTokens: 0,
     totalTokens: 0,
+    equivalentTokens: 0,
+    estimatedCostUsd: 0,
     calls: 0,
     byProvider: {},
+    byProviderEquivalent: {},
   });
   const parsedUntil = Date.parse(untilIso);
   const anchorMs = Number.isFinite(parsedUntil) ? parsedUntil : Date.now();

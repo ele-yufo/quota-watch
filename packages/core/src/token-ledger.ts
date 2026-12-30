@@ -71,6 +71,10 @@ export interface TokenTotals {
   cacheWriteTokens: number;
   reasoningTokens: number;
   totalTokens: number;
+  /** Cost-normalized standard equivalent tokens ($1.00 / 1M eq. tok). */
+  equivalentTokens: number;
+  /** Estimated public API list-price equivalent (USD). */
+  estimatedCostUsd: number;
   calls: number;
 }
 
@@ -88,6 +92,7 @@ export interface TokenDayBucket extends TokenTotals {
   /** Local date `YYYY-MM-DD`. */
   day: string;
   byProvider: Record<string, number>;
+  byProviderEquivalent: Record<string, number>;
 }
 
 export interface TokenProjectBreakdown extends TokenTotals {

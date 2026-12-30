@@ -23,6 +23,8 @@ export interface TokenTotals {
   cacheWriteTokens: number;
   reasoningTokens: number;
   totalTokens: number;
+  equivalentTokens: number;
+  estimatedCostUsd: number;
   calls: number;
 }
 
@@ -39,6 +41,7 @@ export interface TokenModelBreakdown extends TokenTotals {
 export interface TokenDayBucket extends TokenTotals {
   day: string;
   byProvider: Record<string, number>;
+  byProviderEquivalent: Record<string, number>;
 }
 
 export interface TokenProjectBreakdown extends TokenTotals {
