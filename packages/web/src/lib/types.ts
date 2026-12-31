@@ -10,9 +10,6 @@ export type WindowKind = 'session' | 'day' | 'week' | 'month' | 'balance' | 'unk
 /** Mirror of core ProviderCategory — drives the quota tabs. */
 export type ProviderCategory = 'llm' | 'media' | 'gpu';
 
-/** Top-level dashboard section tabs (3 quota categories + Tokens analytics). */
-export type DashboardTab = ProviderCategory | 'tokens';
-
 /** Mirror of core TokenRange & TokenUsageSummary (client-safe). */
 export type TokenRange = 'today' | '7d' | '30d' | 'all';
 
@@ -66,7 +63,22 @@ export interface TokenUsageSummary {
   byProject: TokenProjectBreakdown[];
   byHost: TokenHostBreakdown[];
   hosts: string[];
+  slots: { stepMin: number; list: TokenSlot[] };
 }
+export interface TokenSlot {
+  at: string;
+  tokens: Record<string, number>;
+  equivalent: Record<string, number>;
+  calls: Record<string, number>;
+}
+/** What a balance was used for in thirty days: some are left alone for a week and then spent
+    in an afternoon. `days` are those on which there was something to spend. */
+export type Pace = { spent: number; days: number; high: number };
+/** One line per account: its main limit or balance over the last seven days. */
+export type Trends = Record<
+  string,
+  { name: string; points: [time: number, value: number][]; month?: Pace }
+>;
 
 /** Mirror of core WINDOW_KIND_ORDER — time-boxed windows first, a period-less
  *  usage pool next, a plain balance last. */
@@ -78,25 +90,6 @@ export const WINDOW_KIND_ORDER: Record<WindowKind, number> = {
   unknown: 4,
   balance: 5,
 };
-
-/** Mirror of core windowKindLabel — compact chip labels. */
-export const WINDOW_KIND_LABEL: Record<WindowKind, string> = {
-  session: '5h',
-  day: '24h',
-  week: '7d',
-  month: '1mo',
-  balance: 'bal',
-  unknown: '—',
-};
-
-/**
- * Safe label lookup. `windowKind` is typed WindowKind but the DB can carry
- * legacy/future strings at runtime — indexing WINDOW_KIND_LABEL directly
- * yields undefined, and one `.toUpperCase()` on it crashes the whole page.
- */
-export function windowKindLabel(kind: string): string {
-  return WINDOW_KIND_LABEL[kind as WindowKind] ?? (kind ? kind.toUpperCase() : '—');
-}
 
 /** One window row of GET /api/quota (latest snapshot per provider×window). */
 export interface LatestSnapshot {
@@ -147,19 +140,3 @@ export interface DaemonStatus {
     pollIntervalMs: number;
   }>;
 }
-
-/** A provider card's render model. */
-export interface CardData {
-  providerId: string;
-  displayName: string;
-  providerType: string;
-  category: ProviderCategory;
-  enabled: boolean;
-  windows: LatestSnapshot[];
-  /** Live poll health — null before the first poll. */
-  poll: PollState | null;
-  /** The most-at-risk window shown as the hero. null when no snapshot yet. */
-  primary: LatestSnapshot | null;
-}
-
-export type StatusLevel = "ok" | "warn" | "low";

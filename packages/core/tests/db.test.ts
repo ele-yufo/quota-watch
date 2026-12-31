@@ -219,12 +219,19 @@ describe("QuotaDB", () => {
 
   it("performMaintenance prunes old data and keeps the DB usable", () => {
     db.upsertProvider(makeProvider({ id: "openai-main" }));
-    const oldSnap = makeSnapshot({ timestamp: new Date(Date.now() - 45 * 86_400_000).toISOString(), used: 10 });
-    db.insertSnapshot(oldSnap, "openai-main");
-    db.insertSnapshot(makeSnapshot({ used: 20 }), "openai-main");
+    const ago = (days: number, used: number) =>
+      db.insertSnapshot(
+        makeSnapshot({ timestamp: new Date(Date.now() - days * 86_400_000).toISOString(), used }),
+        "openai-main",
+      );
+    ago(60, 5);
+    ago(45, 10);
+    ago(0, 20);
 
     db.performMaintenance(30);
-    expect(db.getSnapshots("openai-main", "daily", "2000-01-01T00:00:00.000Z")).toHaveLength(1);
+    // The one before the thirty days stays: they begin with its value.
+    const kept = db.getSnapshots("openai-main", "daily", "2000-01-01T00:00:00.000Z");
+    expect(kept.map((row) => row.used).sort((a, b) => a - b)).toEqual([10, 20]);
   });
 });
 

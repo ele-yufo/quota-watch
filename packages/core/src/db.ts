@@ -1,3 +1,4 @@
+import { readHistory, type QuotaHistory } from './quota-history.js';
 import Database from "better-sqlite3";
 import { existsSync, mkdirSync, chmodSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -11,9 +12,11 @@ import {
   normalizeCodexSourceId,
   providerDisplayName,
   resolveRangeWindow,
+  slotGrid,
   type TokenEvent,
   type TokenIngestState,
   type TokenQueryOptions,
+  type TokenSlot,
   type TokenTotals,
   type TokenUsageSummary,
 } from "./token-ledger.js";
@@ -470,10 +473,10 @@ export class QuotaDB {
   }
 
   /**
-   * Delete snapshots older than the given number of days. The newest row of
-   * every provider×window is always kept: a quiet channel that hasn't changed
-   * in 30 days would otherwise lose its ONLY row (writes are change-only) and
-   * vanish from the UI right after a perfectly successful poll.
+   * Delete snapshots older than the given number of days, except the last one
+   * of every provider×window before that day: writes are change-only, so it is
+   * the value the kept days begin with. It may also be the ONLY row of a quiet
+   * channel, which would vanish from the UI right after a successful poll.
    */
   cleanupOldData(daysToKeep: number = 30): number {
     const cutoff = new Date(Date.now() - daysToKeep * 86_400_000).toISOString();
@@ -481,9 +484,10 @@ export class QuotaDB {
       .prepare(`DELETE FROM quota_snapshots
                 WHERE timestamp < ?
                   AND id NOT IN (
-                    SELECT MAX(id) FROM quota_snapshots GROUP BY provider_id, window_name
+                    SELECT MAX(id) FROM quota_snapshots
+                    WHERE timestamp < ? GROUP BY provider_id, window_name
                   )`)
-      .run(cutoff);
+      .run(cutoff, cutoff);
     return result.changes;
   }
 
@@ -842,6 +846,27 @@ export class QuotaDB {
     );
   }
 
+  /** Same visibility rules as the live quota feed, in one read transaction. */
+  getQuotaHistory(id: string, hidden?: HiddenWindows): QuotaHistory | null {
+    return this.db.transaction(() => {
+      if (!this.getProvider(id)?.enabled) return null;
+      const all = this.getLatestSnapshots();
+      if (this.hiddenFallbackProviderIds(all).has(id)) return null;
+      const visible = withoutHiddenWindows(all.filter((w) => w.providerId === id), hidden);
+      return readHistory(this.db, id, visible, this.getPollState(id)?.lastOkAt ?? null);
+    })();
+  }
+
+  /** The history of windows the caller has already read, without reading all accounts again. */
+  readWindowHistory(
+    providerId: string,
+    windows: Pick<LatestSnapshot, "windowName" | "windowKind" | "unit">[],
+    lastOkAt: string | null,
+    days?: number,
+  ): QuotaHistory {
+    return readHistory(this.db, providerId, windows, lastOkAt, days);
+  }
+
   private rowKind(r: Record<string, unknown>): WindowKind {
     return typeof r.window_kind === "string" && r.window_kind
       ? (r.window_kind as WindowKind)
@@ -1095,6 +1120,21 @@ export class QuotaDB {
     };
 
     return this.db.transaction(() => {
+      let slot: ReturnType<typeof slotGrid> | undefined;
+      if (opts.slots) {
+        // "all" has no bounds: a host whose clock is ahead has events after now.
+        const { first, last } = this.db
+          .prepare(`SELECT MIN(timestamp) AS first, MAX(timestamp) AS last FROM token_events ${whereSql}`)
+          .get(...params) as { first: string | null; last: string | null };
+        slot = slotGrid(
+          Date.parse(since ?? first ?? until),
+          Math.max(Date.parse(until), Date.parse(last ?? until)),
+          tzOffsetMin,
+        );
+      }
+      const slotSql = slot
+        ? `(CAST(strftime('%s', timestamp) AS INTEGER) - ${slot.start / 1000}) / ${slot.ms / 1000}`
+        : "";
       const groupedRows = this.db
         .prepare(
           `SELECT strftime('%Y-%m-%d', datetime(timestamp, ?)) AS day,
@@ -1102,10 +1142,11 @@ export class QuotaDB {
                   COALESCE(project, '(unknown)') AS project,
                   provider,
                   COALESCE(model, 'unknown') AS model,
+                  ${slot ? `${slotSql} AS slot,` : ""}
                   MAX(timestamp) AS lastEventAt,
                   ${sumCols}
            FROM token_events ${whereSql}
-           GROUP BY 1, 2, 3, 4, 5`,
+           GROUP BY 1, 2, 3, 4, 5${slot ? ", 6" : ""}`,
         )
         .all(tzMod, ...params) as Array<
         RawCounts & {
@@ -1114,6 +1155,7 @@ export class QuotaDB {
           project: string;
           provider: string;
           model: string;
+          slot?: number;
           lastEventAt: string | null;
         }
       >;
@@ -1134,8 +1176,25 @@ export class QuotaDB {
       const projMap = new Map<string, { raw: RawCounts; usd: number; providers: Set<string> }>();
       const hostMap = new Map<string, { raw: RawCounts; usd: number; lastEventAt: string | null }>();
 
+      const slotList: Array<Omit<TokenSlot, "equivalent"> & { usd: Record<string, number> }> = [];
+      if (slot) {
+        for (let i = 0; i < slot.count; i++)
+          slotList.push({
+            at: new Date(slot.start + i * slot.ms).toISOString(),
+            tokens: {},
+            usd: {},
+            calls: {},
+          });
+      }
+
       for (const r of groupedRows) {
         const usd = estimateTokenCostUsd(r.provider, r.model, r);
+        const part = r.slot === undefined ? undefined : slotList[r.slot];
+        if (part) {
+          part.tokens[r.provider] = (part.tokens[r.provider] ?? 0) + r.totalTokens;
+          part.usd[r.provider] = (part.usd[r.provider] ?? 0) + usd;
+          part.calls[r.provider] = (part.calls[r.provider] ?? 0) + r.calls;
+        }
         addRaw(totalRaw, r);
         totalUsd += usd;
 
@@ -1268,6 +1327,19 @@ export class QuotaDB {
         byProject,
         byHost,
         hosts: allHostsRows.map((r) => r.host),
+        ...(slot && {
+          slots: {
+            stepMin: slot.ms / 60_000,
+            list: slotList.map(({ at, tokens, usd, calls }) => ({
+              at,
+              tokens,
+              equivalent: Object.fromEntries(
+                Object.entries(usd).map(([id, n]) => [id, costToEquivalentTokens(n)]),
+              ),
+              calls,
+            })),
+          },
+        }),
       };
     })();
   }

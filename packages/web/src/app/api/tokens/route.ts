@@ -38,7 +38,7 @@ export async function GET(req: Request) {
     );
   }
   try {
-    const summary = db.queryTokenSummary({ range, provider, host, tzOffsetMin });
+    const summary = db.queryTokenSummary({ range, provider, host, tzOffsetMin, slots: true });
     return Response.json(summary, { headers: { 'Cache-Control': 'no-store' } });
   } catch (err) {
     return Response.json(

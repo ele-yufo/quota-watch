@@ -6,7 +6,7 @@
 
 **Local-first quota monitoring for your AI coding subscriptions.**
 
-See how much of each plan you've burned — and how long until it resets — across
+See how much of each plan is left — and how long until it resets — across
 Claude Code, Codex, GLM, OpenCode Go, Kimi, Antigravity, Command Code, Dreamina, LibTV and more.
 In your browser, and in your agent harness over MCP.
 No cloud, no telemetry — your tokens never leave your machine.
@@ -15,7 +15,7 @@ No cloud, no telemetry — your tokens never leave your machine.
 ![Platforms](https://img.shields.io/badge/platforms-Web%20·%20CLI%20·%20MCP-lightgrey)
 ![Node](https://img.shields.io/badge/node-%E2%89%A520-339933)
 
-<img src="docs/screenshots/web-magazine.png" width="820" alt="quota-watch web dashboard — Magazine theme" />
+<img src="docs/screenshots/overview-light.png" width="820" alt="Quota Watch overview with example data" />
 
 </div>
 
@@ -34,16 +34,22 @@ shows you — everywhere you look — exactly how much is left and when it reset
 - ⚡ **Near-realtime** — ~10 s when usage is moving, backing off when idle. GLM tips over its cap and you see it in seconds, not half an hour.
 - 🧭 **One unified model** — every quota window carries a *kind* (session · day · week · month · balance), so `5h`, `7d` and `1mo` always read the same order across every surface.
 - 🔀 **Per-provider on/off switch** — pause a subscription and it stops polling *and* disappears from the dashboard, CLI and MCP views; resume it any time from the setup page.
-- 🎨 **A single Magazine dashboard** — editorial broadsheet layout split into **LLM**, **Media**, **GPU**, and **Tokens** tabs; one deliberate design, no theme switcher.
+- 🎨 **One quota overview** — compare model limits, media credits and GPU balances. See seven days of history and when each will run out at the current pace. Light, dark and system themes.
 - 📊 **Multi-host LLM token ledger** — incrementally scans local & remote CLI/agent logs (Claude Code + GLM/Kimi/OpenCode Go/Command Code wrappers, Codex, Antigravity, Grok) into SQLite with daily trends and per-provider / model / project / host breakdowns (fresh input, output, cache read/write).
 - 🤖 **MCP server** — agents query quota state, headroom-ranked channel recommendations, and multi-host token usage over stdio or HTTPS.
 - 🔒 **Local-first & private** — SQLite on your machine; credentials are used only to call each provider's own API and are never uploaded anywhere.
 
-## The web dashboard — Magazine
+## Web dashboard
 
-One deliberate editorial design: broadsheet typography, ink-band gauges, drawer detail view.
+Each model is one arc of a rainbow, as long as what is left of its outermost general limit: the month if there is one, otherwise the week, and only then the 5 hours. The icon and the percentage stand at the end of the arc. The sentence in the middle says what matters now: what is used up, what is close to it, or that everything can be used. Beside it every model has a large number and the one thing worth knowing: when it resets, that it will run out before that, or which shorter limit is used up and when it is back. Point at a model and the sentence speaks about it, with its shorter limits. Media credits and GPU balances have a card each, with a bar that shows how long every balance lasts. Separate allowances stay visible. Credits, downloads, compute units and cash keep their own units. API-equivalent value is an estimate, not a bill. Screenshots use example data.
 
-<img src="docs/screenshots/web-magazine.png" width="820" alt="quota-watch web dashboard — Magazine theme" />
+<img src="docs/screenshots/overview-dark.png" width="820" alt="Quota Watch overview with example data" />
+
+Usage has one band per service, as thick as what was used at that time. Point at a time to read it, or pick a service to see its models, projects and devices.
+
+<img src="docs/screenshots/usage-dark.png" width="820" alt="Quota Watch usage page with example data" />
+
+[Web setup and endpoints](packages/web/README.md) · [Design system](DESIGN.md)
 
 ## Quick start
 
@@ -168,7 +174,7 @@ quota-watch/
 ├── packages/core/    unified quota model (window kinds) + providers + scheduler
 │                     + daemon HTTPS API + CLI-credential reuse/refresh
 ├── packages/cli/     status · tokens · config · dashboard · daemon · mcp (stdio server)
-├── packages/web/     Next.js dashboard — single Magazine layout, :3000
+├── packages/web/     Next.js overview, usage, setup and login, :3000
 ├── scripts/          push-tokens.py (remote-host incremental token log pusher)
 └── deploy/mac/       launchd agents: daemon + web (+ optional frp tunnel)
 ```

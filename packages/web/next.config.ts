@@ -1,7 +1,9 @@
+import { resolve } from "node:path";
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  serverExternalPackages: ["better-sqlite3"],
+  turbopack: { root: resolve(__dirname, "../..") },
+  serverExternalPackages: ["better-sqlite3", "@quota-watch/core"],
 };
 
 export default nextConfig;

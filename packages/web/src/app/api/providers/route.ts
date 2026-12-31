@@ -82,7 +82,8 @@ export async function POST(request: NextRequest) {
   const denied = requireSession(request);
   if (denied) return denied;
   const body = await request.json().catch(() => ({}));
-  const { slug, displayName, apiKey, credentials: bodyCredentials, autoImport } = body as {
+  const { id, slug, displayName, apiKey, credentials: bodyCredentials, autoImport } = body as {
+    id?: string;
     slug?: string;
     displayName?: string;
     apiKey?: string;
@@ -90,11 +91,14 @@ export async function POST(request: NextRequest) {
     autoImport?: boolean;
   };
   if (!slug) return Response.json({ error: 'slug required' }, { status: 400 });
+  if (id !== undefined && (typeof id !== 'string' || !id.trim())) {
+    return Response.json({ error: 'invalid provider id' }, { status: 400 });
+  }
   const meta = getProviderAuthMeta(slug);
   if (!meta) return Response.json({ error: `unknown provider: ${slug}` }, { status: 400 });
 
   const credentials: Record<string, string> = {};
-  if (slug === 'opencode-go' && autoImport) {
+  if (slug === 'opencode-go' && autoImport && body?.source !== 'env') {
     // pull detected env/community-CLI credentials server-side; the values
     // never round-trip through the browser
     const detected = resolveOpenCodeGoCredentials({});
@@ -113,8 +117,13 @@ export async function POST(request: NextRequest) {
     credentials[meta.fields?.[0]?.key ?? 'apiKey'] = value;
   } else if (meta.authKind === 'api-key') {
     const fields = meta.fields ?? [{ key: 'apiKey', label: 'API Key' }];
-    for (const field of fields) {
-      const value = bodyCredentials?.[field.key] ?? (fields.length === 1 ? apiKey : undefined);
+    // The API key and legacy workspace cookie are alternative methods.
+    const withKey = Boolean(bodyCredentials?.apiKey || apiKey);
+    const required = slug !== 'opencode-go'
+      ? fields
+      : fields.filter((f) => (f.key === 'apiKey') === withKey);
+    for (const field of required) {
+      const value = bodyCredentials?.[field.key] ?? (required.length === 1 ? apiKey : undefined);
       if (typeof value !== 'string' || !value.trim()) {
         return Response.json({ error: `${field.key} required` }, { status: 400 });
       }
@@ -172,7 +181,16 @@ export async function POST(request: NextRequest) {
   let saved: ProviderConfig = config;
   let status = 201;
   try {
-    const existing = db.listProviders().find((p) => p.provider === slug);
+    // Select by account, not provider type. Legacy clients can continue
+    // saving by slug when it maps to a single configured account.
+    const matching = db.listProviders().filter((p) => p.provider === slug);
+    if (!id && matching.length > 1) {
+      return Response.json({error: '同类服务有多个账户，请选择要更新的账户'}, {status: 409});
+    }
+    const existing = id ? matching.find((p) => p.id === id) : matching[0];
+    if (id && !existing) {
+      return Response.json({error: '该渠道已移除，请刷新后重试'}, {status: 404});
+    }
     if (existing) {
       // re-configuring: update credentials in place (don't 409 — that stranded
       // users who re-typed a key, since the old row stayed with stale creds)

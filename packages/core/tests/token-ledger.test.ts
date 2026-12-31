@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, rmSync, utimesSync } from 'node:fs';
@@ -18,6 +18,7 @@ import {
   parseGrokUsageFile,
   resolveRangeWindow,
   sanitizeIngestPayload,
+  slotGrid,
 } from '../src/index.js';
 
 describe('attributeClaudeLogProvider', () => {
@@ -487,6 +488,89 @@ describe('ingestLocalTokenLogs + QuotaDB token queries', () => {
     expect(s.totals.totalTokens).toBe(600); // future-1 excluded, larger count preserved
     expect(s.byModel[0]?.model).toBe('claude-opus-5-6'); // metadata backfilled
     expect(s.byProject[0]?.project).toBe('quota-watch');
+  });
+
+  it('splits a range into equal slots from local midnight, gaps included, that add up to the totals', () => {
+    const nowMs = Date.parse('2026-12-30T01:20:00Z'); // 10:20 JST
+    const event = (sourceId: string, provider: string, timestamp: string, inputTokens: number) => ({
+      sourceId,
+      host: 'MacBook-Pro',
+      provider,
+      timestamp,
+      model: provider === 'claude' ? 'claude-opus-5-6' : 'gpt-6.3-astra',
+      project: 'quota-watch',
+      inputTokens,
+      outputTokens: 10,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      reasoningTokens: 0,
+      totalTokens: inputTokens + 10,
+    });
+    db.upsertTokenEvents([
+      event('s:1', 'claude', '2026-12-23T02:00:00.000Z', 90), // 23rd 11:00 JST, in the first slot
+      event('s:2', 'claude', '2026-12-28T14:59:59.000Z', 190), // 28th 23:59:59
+      event('s:3', 'codex', '2026-12-28T15:00:00.000Z', 290), // 29th 00:00
+      event('s:4', 'codex', '2026-12-30T01:10:00.000Z', 390),
+    ]);
+    const week = db.queryTokenSummary({ range: '7d', tzOffsetMin: 540, nowMs, slots: true });
+    const { stepMin, list } = week.slots!;
+    expect(stepMin).toBe(360);
+    expect(list[0]!.at).toBe('2026-12-22T21:00:00.000Z'); // 23rd 06:00 JST
+    expect(list).toHaveLength(29);
+    expect(list.at(-1)!.at).toBe('2026-12-29T21:00:00.000Z'); // 30th 06:00 JST
+    expect(list[0]!.tokens).toEqual({ claude: 100 });
+    expect(list.find((s) => s.at === '2026-12-28T09:00:00.000Z')!.tokens).toEqual({ claude: 200 });
+    expect(list.find((s) => s.at === '2026-12-28T15:00:00.000Z')!.tokens).toEqual({ codex: 300 });
+    expect(list[4]).toMatchObject({ tokens: {}, equivalent: {}, calls: {} });
+    const sum = (key: 'tokens' | 'equivalent' | 'calls') =>
+      list.reduce((n, s) => n + Object.values(s[key]).reduce((a, b) => a + b, 0), 0);
+    expect(sum('tokens')).toBe(week.totals.totalTokens);
+    expect(sum('calls')).toBe(week.totals.calls);
+    expect(Math.abs(sum('equivalent') - week.totals.equivalentTokens)).toBeLessThan(4);
+    // The finer grouping leaves everything else as it was.
+    const { slots, ...rest } = week;
+    expect(slots).toBeDefined();
+    expect(rest).toEqual(db.queryTokenSummary({ range: '7d', tzOffsetMin: 540, nowMs }));
+
+    const today = db.queryTokenSummary({ range: 'today', tzOffsetMin: 540, nowMs, slots: true });
+    expect(today.slots!.stepMin).toBe(30);
+    expect(today.slots!.list[0]!.at).toBe('2026-12-29T15:00:00.000Z');
+    expect(today.slots!.list.at(-1)!.tokens).toEqual({ codex: 400 });
+    const all = db.queryTokenSummary({ range: 'all', tzOffsetMin: 540, nowMs, slots: true });
+    expect(all.slots!.list[0]!.tokens).toEqual({ claude: 100 });
+    const none = db.queryTokenSummary({ range: 'all', host: 'nowhere', nowMs, slots: true });
+    expect(none.slots!.list).toHaveLength(1);
+
+    // A host whose clock runs ahead: what counts in the totals is in the slots too.
+    db.upsertTokenEvents([{ ...event('s:9', 'kimi', '2026-12-30T04:30:00.000Z', 7), host: 'ahead' }]);
+    const add = (s: ReturnType<typeof db.queryTokenSummary>) =>
+      s.slots!.list.reduce((n, x) => n + Object.values(x.tokens).reduce((a, b) => a + b, 0), 0);
+    vi.useFakeTimers({ now: nowMs });
+    try {
+      for (const host of ['ahead', undefined]) {
+        const open = db.queryTokenSummary({ range: 'all', tzOffsetMin: 540, host, slots: true });
+        expect(open.totals.totalTokens).toBeGreaterThan(0);
+        expect(add(open)).toBe(open.totals.totalTokens);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('covers any span with 32 slots or fewer, from local midnight', () => {
+    const day = 86_400_000;
+    const now = Date.parse('2026-12-30T03:07:00.000Z');
+    const steps = [day / 12, day, 7 * day, 30 * day, 60 * day, 400 * day].map((span) => {
+      const g = slotGrid(now - span, now, 540);
+      expect(g.count).toBeLessThanOrEqual(32);
+      expect(g.start).toBeLessThanOrEqual(now - span);
+      expect(g.start + g.count * g.ms).toBeGreaterThan(now);
+      expect((g.start + 540 * 60_000) % Math.min(g.ms, day)).toBe(0);
+      return g.ms / 60_000;
+    });
+    expect(steps).toEqual([15, 60, 360, 1440, 2880, 20160]);
+    // 32 steps long, but starting between two of them.
+    expect(slotGrid(now - 8 * 3_600_000, now, 540)).toMatchObject({ ms: 30 * 60_000, count: 17 });
   });
 
   it('scans Codex archived_sessions & Antigravity Desktop brain without double-counting moved rollouts', async () => {

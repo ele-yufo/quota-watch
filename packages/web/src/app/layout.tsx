@@ -1,49 +1,56 @@
 import type { Metadata } from "next";
-import { Fraunces, JetBrains_Mono } from "next/font/google";
+import localFont from "next/font/local";
 import "./globals.css";
+import "./overview.css";
+import "./usage.css";
+import "./pages.css";
 
-const fraunces = Fraunces({
-  subsets: ["latin"],
-  weight: ["400", "500", "600", "700"],
-  style: ["normal", "italic"],
-  variable: "--font-fraunces",
+const hanken = localFont({
+  src: "../../node_modules/@fontsource-variable/hanken-grotesk/files/hanken-grotesk-latin-wght-normal.woff2",
+  weight: "100 900",
+  variable: "--latin",
   display: "swap",
 });
 
-const jetbrains = JetBrains_Mono({
-  subsets: ["latin"],
-  weight: ["400", "500"],
-  variable: "--font-jetbrains",
+const noto = localFont({
+  src: "../fonts/noto-sc.woff2",
+  weight: "100 900",
+  variable: "--cjk",
+  display: "swap",
+});
+
+// Titles and large numbers, by weight and optical size; Chinese only in titles.
+const display = localFont({
+  src: "../fonts/display.woff2",
+  weight: "300 600",
+  variable: "--display",
+  display: "swap",
+});
+const serif = localFont({
+  src: "../fonts/noto-serif-sc.woff2",
+  weight: "500",
+  variable: "--serif",
   display: "swap",
 });
 
 export const metadata: Metadata = {
-  title: "quota-watch",
-  description: "Local-first AI subscription quota monitoring",
+  title: "Quota Watch",
+  description: "AI 服务配额与用量",
+  robots: { index: false, follow: false },
 };
 
-// Runs before first paint: resolves 夜间/白天/跟随系统 from localStorage and
-// pins data-theme on <html> so the page never flashes the wrong world.
-// window.__themeMode mirrors the live choice (head script + dock keep it
-// current) so the OS-change listener never resurrects a stale stored value
-// after a failed or unsaved manual switch.
-const THEME_INIT = `(function(){var m='system';try{m=localStorage.getItem('theme-mode')||'system';}catch(e){}if(m!=='light'&&m!=='dark'&&m!=='system')m='system';window.__themeMode=m;var d=m==='dark'||(m==='system'&&matchMedia('(prefers-color-scheme: dark)').matches);document.documentElement.dataset.theme=d?'dark':'light';})();`;
-const THEME_WATCH = `(function(){matchMedia('(prefers-color-scheme: dark)').addEventListener('change',function(e){var m=window.__themeMode;try{m=window.__themeMode||localStorage.getItem('theme-mode')||'system';}catch(err){}if(m!=='system')return;document.documentElement.dataset.theme=e.matches?'dark':'light';});})();`;
+// Resolve the OS preference before painting, including on /login.
+const boot = `(()=>{let m;try{m=localStorage.getItem('theme-mode')}catch{};const d=document.documentElement.dataset;d.theme=['light','dark'].includes(m)?m:'system'})()`;
 
-export default function RootLayout({
-  children,
-}: {
-  children: React.ReactNode;
-}) {
+export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html
-      lang="en"
-      className={`${fraunces.variable} ${jetbrains.variable}`}
+      lang="zh-CN"
+      className={[hanken, noto, display, serif].map((f) => f.variable).join(" ")}
       suppressHydrationWarning
     >
       <head>
-        <script dangerouslySetInnerHTML={{ __html: THEME_INIT }} />
-        <script dangerouslySetInnerHTML={{ __html: THEME_WATCH }} />
+        <script dangerouslySetInnerHTML={{ __html: boot }} />
       </head>
       <body>{children}</body>
     </html>

@@ -105,6 +105,15 @@ export interface TokenHostBreakdown extends TokenTotals {
   lastEventAt: string | null;
 }
 
+/** Usage of one stretch of time, per provider. */
+export interface TokenSlot {
+  /** Start of the stretch. The first and the last one can be incomplete. */
+  at: string;
+  tokens: Record<string, number>;
+  equivalent: Record<string, number>;
+  calls: Record<string, number>;
+}
+
 export interface TokenUsageSummary {
   range: TokenRange;
   since: string | null;
@@ -117,6 +126,8 @@ export interface TokenUsageSummary {
   byProject: TokenProjectBreakdown[];
   byHost: TokenHostBreakdown[];
   hosts: string[];
+  /** Only with `slots: true`: equal stretches over the whole range, gaps included. */
+  slots?: { stepMin: number; list: TokenSlot[] };
 }
 
 export interface TokenQueryOptions {
@@ -126,6 +137,22 @@ export interface TokenQueryOptions {
   /** Local UTC offset in minutes (e.g. +540 for JST / +480 for CST). */
   tzOffsetMin?: number;
   nowMs?: number;
+  /** Also return usage over time in finer steps than days. */
+  slots?: boolean;
+}
+
+const SLOT_MINUTES = [15, 30, 60, 120, 180, 360, 720, 1440, 2880, 10080, 20160, 43200];
+/** Equal slots from local midnight, or from a whole step of it: the finest of
+ *  which 32 or fewer cover the time between the two. */
+export function slotGrid(fromMs: number, untilMs: number, tzOffsetMin: number) {
+  const tz = tzOffsetMin * 60_000;
+  const grid = (minutes: number) => {
+    const ms = minutes * 60_000;
+    const unit = Math.min(ms, 86_400_000);
+    const start = Math.floor((fromMs + tz) / unit) * unit - tz;
+    return { ms, start, count: Math.floor((untilMs - start) / ms) + 1 };
+  };
+  return SLOT_MINUTES.map(grid).find((g) => g.count <= 32) ?? grid(86400);
 }
 
 export interface TokenIngestState {

@@ -1,0 +1,676 @@
+/* Titles of the pages that are not the home page. */
+.page-title {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 4px 24px;
+  margin-bottom: 30px;
+}
+.page-title > p {
+  color: var(--muted);
+  font-size: 15px;
+  text-wrap: pretty;
+}
+.page-title > :last-child {
+  grid-area: 1 / 2 / span 2;
+}
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+}
+main.tokens {
+  padding-block: 26px calc(40px + env(safe-area-inset-bottom));
+}
+
+/* Four measures of the same thing. The one in the picture is written large. */
+.tally {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.tally button {
+  --press: 0.985;
+  display: grid;
+  gap: 4px;
+  justify-items: start;
+  text-align: left;
+  color: var(--muted);
+}
+.tally button > span:first-child {
+  font-size: 14px;
+}
+.tally .number {
+  height: 1.1em;
+  --high: light-dark(#6b6872, #bdb7b8);
+  --low: light-dark(#514e57, #9c9699);
+  font-size: clamp(46px, 4.8vw, 72px);
+  font-weight: 340;
+  letter-spacing: -0.03em;
+  transform-origin: 0 82%;
+  scale: 0.5;
+  transition:
+    scale 0.45s var(--spring),
+    --high 0.3s,
+    --low 0.3s;
+}
+/* Units of the small ones are never set below 12 px. */
+.tally .number small {
+  font-size: max(0.4em, 24px);
+}
+.tally [aria-pressed="true"] .number small {
+  font-size: 0.38em;
+}
+.tally [aria-pressed="true"] {
+  color: var(--ink);
+}
+.tally [aria-pressed="true"] .number {
+  --high: inherit;
+  --low: inherit;
+}
+@media (hover: hover) {
+  .tally button:hover {
+    color: var(--ink);
+  }
+  .tally button:hover .number {
+    --high: inherit;
+    --low: inherit;
+  }
+}
+.tally [aria-pressed="true"] .number {
+  scale: 1;
+}
+
+/* The arcs' metal over time, from one edge of the screen to the other. */
+.ribbons {
+  position: relative;
+  isolation: isolate;
+  container-type: inline-size;
+  height: clamp(290px, 45vh, 480px);
+  /* Marks on their way to their places when the window has become narrower. */
+  overflow-x: clip;
+  touch-action: pan-y;
+  cursor: crosshair;
+}
+.ribbons[data-over] {
+  cursor: pointer;
+}
+.ribbons > :is(canvas, svg) {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  width: 100%;
+  height: 100%;
+}
+.ribbons > canvas {
+  color: var(--bg);
+}
+.ribbons:not([data-lit="gl"]) > canvas {
+  opacity: 0;
+}
+.ribbons > svg {
+  top: var(--head);
+  height: calc(100% - var(--head));
+}
+.ribbons:not([data-lit="css"]) > svg {
+  display: none;
+}
+.ribbons g {
+  stroke: var(--bg);
+  stroke-width: 2px;
+  transition: opacity 0.2s;
+}
+.ribbons path {
+  vector-effect: non-scaling-stroke;
+}
+.ribbons g[data-off] {
+  opacity: 0.3;
+}
+.levels {
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1;
+}
+.levels span {
+  position: absolute;
+  inset-inline: 0;
+  padding: 0 max(var(--edge), calc(50% - 780px + var(--edge))) 6px;
+  text-align: right;
+  border-bottom: 1px dashed var(--line);
+  transition: bottom 0.9s var(--ease);
+}
+.ribbons > .cap {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: var(--size);
+  height: var(--size);
+  --logo: calc(var(--size) * 0.58);
+  margin: calc(var(--size) / -2);
+  transform: translate(var(--x), var(--y));
+  pointer-events: none;
+  transition:
+    transform 1s var(--ease),
+    opacity 0.2s;
+}
+.ribbons > .cap[data-off] {
+  opacity: 0.35;
+}
+@starting-style {
+  .ribbons > .cap {
+    opacity: 0;
+    transform: translate(var(--x), calc(var(--y) + 26px));
+  }
+}
+.scrub {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 1px;
+  pointer-events: none;
+  transform: translateX(calc(var(--x) * 100cqw));
+  background: linear-gradient(var(--ink), color-mix(in srgb, var(--ink) 30%, transparent));
+  opacity: 0.9;
+  transition:
+    transform 0.16s ease-out,
+    opacity 0.16s;
+}
+.pill {
+  position: absolute;
+  top: 0;
+  translate: calc(var(--x) * -100%);
+  padding: 6px 13px;
+  border-radius: 99px;
+  background: var(--fill);
+  color: var(--on-fill);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+@starting-style {
+  .scrub {
+    opacity: 0;
+  }
+}
+.ribbons > input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+.ribbons:has(:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.dates {
+  position: relative;
+  height: 34px;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+.dates span {
+  position: absolute;
+  top: 10px;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+
+/* Who is who, and how much of it. */
+.key {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(142px, 1fr));
+  gap: 4px;
+  margin: 18px -10px 0;
+}
+.key button {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 0 10px;
+  padding: 10px;
+  border-radius: 18px;
+  text-align: left;
+}
+.key button:disabled {
+  opacity: 1;
+}
+@media (hover: hover) {
+  .key button:hover {
+    background: var(--hover);
+  }
+}
+.key [aria-pressed="true"] {
+  background: var(--card);
+  box-shadow: var(--shade);
+}
+.key [data-off] {
+  opacity: 0.45;
+}
+.key .cap {
+  grid-row: span 2;
+}
+.key .cap,
+.line .cap {
+  --logo: 17px;
+  width: 34px;
+  height: 34px;
+  box-shadow: inset 0 0 0 2.5px var(--tone);
+}
+.key button > span:nth-child(2) {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.key .number {
+  font-size: 20px;
+  font-weight: 450;
+  letter-spacing: -0.01em;
+}
+.key .number small {
+  font-size: 0.72em;
+}
+/* Room for the cross. */
+.key [aria-pressed="true"] > span:nth-child(2) {
+  margin-right: 18px;
+}
+.key button > svg {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+}
+
+/* Of what was chosen before. Most answers are faster than the delay. */
+:is(.flow, .accounts, .lines, .page-title > h1, .page-title > p) {
+  transition: opacity 0.2s ease-out;
+}
+:is(.flow, .accounts, .lines, h1, p)[data-stale] {
+  opacity: 0.4;
+  transition-delay: 0.25s;
+}
+.lack {
+  display: flex;
+  gap: 12px;
+  margin: 14px 0 6px;
+}
+.accounts {
+  display: grid;
+  grid-template-columns: 348px minmax(0, 1fr);
+  align-items: start;
+  gap: 14px;
+  margin-top: 40px;
+}
+.accounts > .panel {
+  padding: 20px 24px;
+}
+.accounts header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 36px;
+}
+.composition {
+  position: sticky;
+  top: 90px;
+}
+.composition header span {
+  color: var(--muted);
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.composition .gauge {
+  width: 86%;
+  margin: 18px auto 26px;
+}
+.composition .reading .number {
+  font-size: 60px;
+  font-weight: 340;
+  letter-spacing: -0.03em;
+  justify-self: center;
+}
+.composition dl > div,
+.more dl > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding-block: 8px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.composition dl > div + div {
+  border-top: 1px solid var(--line);
+}
+.composition dd {
+  color: var(--ink);
+  font-size: 16px;
+}
+.composition dd small {
+  font-size: 0.78em;
+}
+.composition dl > div:last-child dt {
+  padding-left: 1em;
+}
+
+.lines {
+  display: grid;
+  margin: 10px -12px 0;
+}
+.line {
+  position: relative;
+  border-radius: 18px;
+}
+.line + .line::before {
+  content: "";
+  position: absolute;
+  inset: 0 12px auto 60px;
+  height: 1px;
+  background: var(--line);
+  transition: opacity 0.16s;
+}
+.line[data-open] {
+  background: var(--hover);
+}
+@media (hover: hover) {
+  .line:hover {
+    background: var(--hover);
+  }
+}
+.line:is([data-open])::before,
+.line:is([data-open]) + .line::before {
+  opacity: 0;
+}
+@media (hover: hover) {
+  .line:is(:hover, [data-open])::before,
+  .line:is(:hover, [data-open]) + .line::before {
+    opacity: 0;
+  }
+}
+.line > button {
+  --press: 1;
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1.05fr) minmax(0, 1.5fr) 42px 100px 16px;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  min-height: 62px;
+  padding: 8px 12px;
+  border-radius: 18px;
+  text-align: left;
+}
+.line .cap svg.lucide {
+  width: 16px;
+  color: var(--body);
+}
+.line small {
+  color: var(--muted);
+  font-size: 12.5px;
+}
+.line .who {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+.line .name {
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
+  font-size: 16px;
+  font-weight: 520;
+  letter-spacing: -0.005em;
+  white-space: nowrap;
+}
+.line .name > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.line .who > small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.line .number {
+  justify-self: end;
+  font-size: 23px;
+  font-weight: 430;
+  letter-spacing: -0.01em;
+}
+.line .number small {
+  font-size: 0.66em;
+}
+.part {
+  color: var(--muted);
+  font-size: 13px;
+  text-align: right;
+}
+.line > button > svg {
+  width: 15px;
+  color: var(--muted);
+  transition: rotate 0.25s var(--ease);
+}
+.line[data-open] > button > svg {
+  rotate: 180deg;
+}
+/* A straight piece of the same metal, in its groove. */
+.bar {
+  --h: 12px;
+  container-type: inline-size;
+  display: block;
+  height: var(--h);
+  border-radius: 99px;
+  background: var(--groove);
+  box-shadow: inset 0 1px 2px light-dark(#26243a14, #0007);
+}
+.bar::before {
+  content: "";
+  display: block;
+  height: 100%;
+  width: calc(var(--h) + (100% - var(--h)) * var(--share));
+  border-radius: inherit;
+  transition: width 0.7s var(--ease);
+}
+.bar[data-none]::before {
+  width: 0;
+}
+@starting-style {
+  .bar::before {
+    width: var(--h);
+  }
+}
+.more {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 0.34s var(--spring),
+    opacity 0.2s ease-out;
+}
+@media print {
+  .line:not([data-open]) .more {
+    display: none;
+  }
+}
+.line[data-open] .more {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+.more > div {
+  min-height: 0;
+  overflow: hidden;
+  padding-inline: 60px 42px;
+}
+.more dl {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 48px;
+  padding-block: 2px 14px;
+}
+.more dd {
+  color: var(--ink);
+}
+.more .btn {
+  min-height: 36px;
+  margin-bottom: 18px;
+  padding: 0 16px;
+  font-size: 13px;
+}
+.fold {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 44px;
+  margin-top: 6px;
+  border-radius: 14px;
+  color: var(--body);
+}
+@media (hover: hover) {
+  .fold:hover {
+    background: var(--hover);
+  }
+}
+.fold svg {
+  transition: rotate 0.25s var(--ease);
+}
+.fold[aria-expanded="true"] svg {
+  rotate: 180deg;
+}
+.tokens > .hint {
+  margin-top: 18px;
+}
+
+@media (max-width: 1180px) {
+  .page-title {
+    grid-template-columns: 100%;
+  }
+  .page-title > :last-child {
+    grid-area: auto;
+    justify-content: flex-start;
+    margin-top: 14px;
+  }
+  .accounts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .composition {
+    position: relative;
+    top: 0;
+  }
+  .composition dl {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    column-gap: 48px;
+  }
+  .composition dl > div {
+    border-top: 1px solid var(--line);
+  }
+  .composition .gauge {
+    width: min(300px, 86%);
+  }
+}
+@media (max-width: 760px) {
+  .page-title {
+    margin-bottom: 22px;
+  }
+  .filters .segmented {
+    width: 100%;
+  }
+  .picker {
+    flex: 1;
+    min-width: 0;
+  }
+  .picker > button {
+    width: 100%;
+    max-width: none;
+  }
+  .picker > button > svg:last-child {
+    margin-left: auto;
+  }
+  .picker .popup {
+    left: 0;
+    right: auto;
+    width: max-content;
+    min-width: 100%;
+  }
+  .picker:last-child .popup {
+    left: auto;
+    right: 0;
+  }
+  .tally {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 14px 10px;
+  }
+  .tally button:not([aria-pressed="true"]) .number {
+    font-size: clamp(18px, 5.9vw, 23px);
+    scale: 1;
+  }
+  .tally button:not([aria-pressed="true"]) .number small {
+    font-size: 12px;
+  }
+  .tally button {
+    gap: 0;
+  }
+  .tally button > span:first-child {
+    font-size: 13px;
+  }
+  .tally [aria-pressed="true"] {
+    grid-column: 1 / -1;
+    order: -1;
+  }
+  .tally [aria-pressed="true"] .number {
+    font-size: 60px;
+  }
+  .ribbons {
+    height: 320px;
+  }
+  .dates span:nth-last-child(even) {
+    display: none;
+  }
+  .key {
+    grid-template-columns: 1fr 1fr;
+  }
+  .accounts > .panel {
+    padding: 16px 18px;
+  }
+  .breakdown header {
+    flex-wrap: wrap;
+  }
+  .breakdown .segmented {
+    width: 100%;
+  }
+  .line > button {
+    grid-template-columns: 34px minmax(0, 1fr) auto;
+    gap: 7px 12px;
+  }
+  .line .bar {
+    grid-area: 2 / 2 / auto / -1;
+    --h: 8px;
+  }
+  .line > button > :is(svg, .part) {
+    display: none;
+  }
+  .more > div {
+    padding-inline: 58px 12px;
+  }
+  .more dl {
+    grid-template-columns: 100%;
+  }
+}

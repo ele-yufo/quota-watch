@@ -14,7 +14,7 @@
 ![Platforms](https://img.shields.io/badge/platforms-Web%20·%20CLI%20·%20MCP-lightgrey)
 ![Node](https://img.shields.io/badge/node-%E2%89%A520-339933)
 
-<img src="docs/screenshots/web-magazine.png" width="820" alt="quota-watch 网页仪表盘 — Magazine 主题" />
+<img src="docs/screenshots/overview-light.png" width="820" alt="Quota Watch 余量总览（示例数据）" />
 
 </div>
 
@@ -32,16 +32,18 @@
 - ⚡ **近实时** —— 用量变动时约 10 秒刷新,空闲时自动降频。GLM 一超配额你几秒就看到,不是等半小时。
 - 🧭 **统一模型** —— 每个配额窗口带「类型」(session · day · week · month · balance),`5h`/`7d`/`1mo` 在每个端都按同一顺序呈现。
 - 🔀 **每个订阅独立开关** —— 停掉某个订阅即停止采集并从看板、CLI 与 MCP 隐藏,随时在 setup 页恢复。
-- 🎨 **单一 Magazine 仪表盘** —— 编辑印刷风排版,分「LLM」「Media」「GPU」「Tokens」四个页签,一个确定的设计,无主题切换器。
+- 🎨 **一屏看全余量** —— 模型限额、媒体积分、GPU 余额一起看。点开服务可查重置时间和七天变化，支持浅色、深色及跟随系统。
 - 📊 **跨机 LLM Token 消耗台账** —— 增量扫描本机及多台执行机的 CLI/Agent 会话日志(Claude Code 及 GLM/Kimi/OpenCode Go/Command Code wrapper、Codex、Antigravity、Grok),按今日 / 7 天 / 30 天 / 全部展示每日趋势、各渠道/模型/项目/主机拆解(含 fresh input / output / cache read & write)。
 - 🤖 **MCP Server** —— agent 经 stdio 或 HTTPS 查询配额状态、拿按余量排序的派单建议、读取跨机 token 消耗。
 - 🔒 **本地优先、隐私** —— SQLite 存本机;凭据只用于调各家自己的接口,从不上传任何地方。
 
-## 网页仪表盘 —— Magazine
+## 网页看板
 
-单一的编辑印刷风设计:报纸排版、墨条量表、抽屉式详情。
+首页是一道彩虹，一家模型一条弧，弧有多长，最外层的通用额度就剩多少：有月额度看月，没有看周，再没有才看 5 小时。弧的末端是图标和百分比，中间一句话说结论：哪家用完了、哪家快用完了，或者都能用。旁边一家一个大数字，下面只写一句最要紧的：什么时候重置，照这速度会不会提前用完，或者哪一项用完了要等到几点。指到某一家，彩虹中间改说它，连 5 小时等短的额度一起。媒体积分和 GPU 余额各一张卡片，横条表示每个账户还能用多久。单个模型的专项额度单列，余额直接显示积分、次数、CU 或货币。用量分析里的 API 等效估值不是实际账单。下图为示例数据。
 
-<img src="docs/screenshots/web-magazine.png" width="820" alt="quota-watch 网页仪表盘 — Magazine 主题" />
+<img src="docs/screenshots/overview-dark.png" width="820" alt="Quota Watch 余量总览（示例数据）" />
+
+[网页使用与接口](packages/web/README.md) · [设计规范](DESIGN.md)
 
 ## 快速上手
 
@@ -144,7 +146,7 @@ quota-watch/
 ├── packages/core/    统一配额模型(窗口 kind)+ providers + 调度器
 │                     + daemon HTTP API + CLI 凭据复用/刷新
 ├── packages/cli/     status · tokens · config · dashboard · daemon · mcp(stdio server)
-├── packages/web/     Next.js 仪表盘 —— 单一 Magazine 布局,:3000
+├── packages/web/     Next.js 看板、用量分析、渠道设置与登录，:3000
 ├── scripts/          push-tokens.py(远程执行机增量上报本机 token 日志)
 └── deploy/mac/       launchd agent:daemon + web(+ 可选 frp 隧道)
 ```

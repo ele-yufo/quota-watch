@@ -89,6 +89,7 @@ export {
   providerDisplayName,
   resolveRangeWindow,
   sanitizeIngestPayload,
+  slotGrid,
   type TokenRange,
   type TokenEvent,
   type TokenTotals,
@@ -98,6 +99,7 @@ export {
   type TokenProjectBreakdown,
   type TokenHostBreakdown,
   type TokenUsageSummary,
+  type TokenSlot,
   type TokenQueryOptions,
   type TokenIngestState,
   type TokenIngestResult,
@@ -111,3 +113,5 @@ export {
   type ModelPricing,
   type TokenCountsForPricing,
 } from './token-pricing.js';
+
+export type { QuotaHistory } from './quota-history.js';

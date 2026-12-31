@@ -1,0 +1,591 @@
+main.overview {
+  --gutter: 14px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: 1fr;
+  align-content: stretch;
+  gap: clamp(22px, 3.4vh, 44px);
+  min-height: calc(100svh - 76px);
+  padding-block: 14px 34px;
+}
+/* Balances alone stay as high as they are. */
+main.overview:not(:has(> .models)) {
+  align-content: start;
+  grid-template-rows: none;
+}
+main.overview > .warning {
+  margin: 0;
+}
+main.overview:has(> .warning + .models) {
+  grid-template-rows: auto 1fr;
+}
+/* Home: the arcs and the sentence they add up to, beside them the same seven in figures,
+   and everything that is a sum rather than a share underneath. The arcs are as wide as the
+   first card below them and the figures stand over the second. */
+.models {
+  --aside: max(264px, (100% - 3 * var(--gutter)) / 4);
+  /* What is above and below the arcs in the window: the bar, the edges, and the cards with
+     as many lines as they have. */
+  --rest: calc(178px + clamp(22px, 3.4vh, 44px) + 80.5px * var(--lines));
+  /* As high as there is room for in the window, at most as wide as their column. */
+  --tall: max(336px, min(100svh - var(--rest), (min(100vw, 1560px) - 80px) * 0.386));
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--aside);
+  align-content: center;
+  column-gap: var(--gutter);
+}
+.stage {
+  position: relative;
+  align-self: center;
+  justify-self: center;
+  width: min(100%, var(--tall) * 1.932);
+  container-type: inline-size;
+}
+/* In the hollow. Its innermost arc is closer together the higher the words reach. */
+.statement {
+  --type: min(4.4cqw, 50px);
+  position: absolute;
+  inset: auto 0 1.2%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: center;
+  gap: 3px;
+  text-align: center;
+  color: var(--muted);
+  font-size: clamp(12.5px, 1.7cqw, 18px);
+  pointer-events: none;
+  animation: appear 0.32s ease-out;
+}
+/* On one line: Statement.tsx makes the type smaller until there is room for it. */
+.statement .say {
+  max-width: 100%;
+  display: flex;
+  justify-content: center;
+  margin-bottom: 6px;
+  color: var(--ink);
+  font-size: calc(var(--type) * var(--fit, 1));
+  line-height: 1.25;
+  white-space: pre;
+}
+.say > span {
+  flex: none;
+}
+.say > span:first-child:not(:last-child) {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow-x: clip;
+  text-overflow: ellipsis;
+}
+.statement > p:not(.say) {
+  max-width: 36cqw;
+  text-wrap: balance;
+  /* Between its parts, not inside a word. */
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+/* Who, and right behind it how much, at the end of the arc. */
+.stage .arc .cap {
+  --logo: calc(var(--w) * 0.68);
+  width: calc(var(--w) - 2.5px);
+}
+.mark {
+  --along: calc(
+    180deg * var(--v) - var(--way, 1) * (1.02 + 0.14 * sin(180deg * var(--v))) * 0.84 * var(--p) /
+      (1 - var(--i) * var(--p)) * 1rad
+  );
+  position: absolute;
+  translate: -50% -50%;
+  transform: rotate(var(--along)) translateX(calc(-1 * var(--r))) rotate(calc(-1 * var(--along)));
+  font-size: calc(var(--w) * 0.68);
+  font-weight: 620;
+  line-height: 1;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+  color: #050406;
+  opacity: calc(0.25 + 0.75 * var(--on));
+  animation: appear 0.4s 0.9s both;
+}
+/* 100 and >99 */
+.mark[data-long] {
+  font-size: calc(var(--w) * 0.57);
+  letter-spacing: -0.05em;
+}
+/* Too narrow for three digits that can be read; the list has them. */
+@container (max-width: 340px) {
+  .mark[data-long] {
+    display: none;
+  }
+}
+/* Without the light of the canvas this red is too deep for ink. */
+[data-lit="css"] > .arc[data-low] > .mark {
+  color: light-dark(#ffffff, #08070a);
+}
+.arcs > .arc > .mark[data-ahead] {
+  --way: -1;
+  color: var(--low);
+}
+/* Set on the page itself, from the top of the arcs down to their feet. All of them share
+   their columns: the widest number makes room for itself in every row. */
+.roster {
+  --pitch: calc(var(--tall) / var(--n));
+  --size: min(clamp(44px, 3.9vw, 66px), var(--pitch) * 0.88);
+  --name: min(clamp(16px, 1.25vw, 20px), var(--pitch) * 0.36);
+  --small: max(12px, min(clamp(13.5px, 0.98vw, 16px), var(--pitch) * 0.3));
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: clamp(14px, 1.25vw, 20px);
+  align-content: space-between;
+  align-self: center;
+  /* A few stand close together in the middle. */
+  height: 100%;
+  max-height: calc(var(--n) * 100px - 44px);
+  padding-left: 22px;
+}
+.model {
+  --press: 0.98;
+  position: relative;
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: subgrid;
+  align-items: center;
+  /* A line of its number, also before there is one. */
+  min-height: calc(1.1 * var(--size));
+  border-radius: 12px;
+  text-align: left;
+}
+/* Also what is between two of them can be pointed at. */
+.model::before {
+  content: "";
+  position: absolute;
+  inset: -4px -8px;
+}
+.model[data-void] {
+  animation: appear 0.5s 0.2s both;
+}
+.model[data-off] > * {
+  opacity: 0.4;
+}
+.model > * {
+  transition: opacity 0.2s;
+}
+.model > .figure {
+  transition:
+    opacity 0.2s,
+    --high 0.4s,
+    --low 0.4s;
+}
+.model .figure {
+  justify-self: end;
+  font-size: var(--size);
+  font-weight: 330;
+  letter-spacing: -0.03em;
+  line-height: 1;
+}
+.model .figure small {
+  margin-left: 0.04em;
+  font-size: max(12px, 0.32em);
+  font-weight: 420;
+  color: var(--muted);
+}
+.model .who {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  column-gap: 9px;
+  row-gap: 2px;
+  min-width: 0;
+}
+/* The colour of its arc. */
+.model .who::before {
+  content: "";
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--tone);
+}
+.model .name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: var(--name);
+  font-weight: 500;
+  letter-spacing: -0.005em;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+/* One line: what there is no room for wraps out of sight. */
+.phrase {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  height: 1.45em;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--small);
+  line-height: 1.45;
+  white-space: nowrap;
+}
+.phrase > span:first-child {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.phrase[data-level="less"] {
+  color: var(--warning);
+}
+.phrase[data-level="low"] {
+  color: var(--negative);
+}
+.ledger h2 {
+  font-size: 17px;
+  letter-spacing: 0;
+}
+.balance {
+  font-variant-numeric: lining-nums proportional-nums;
+  white-space: nowrap;
+}
+.balance small {
+  font-size: 13px;
+  letter-spacing: 0;
+  color: var(--muted);
+  margin-left: 5px;
+}
+/* A sign belongs to its number, a word stands apart. */
+.balance .percent {
+  margin-left: 1px;
+}
+.balance .currency {
+  margin: 0 3px 0 0;
+}
+/* What is a sum rather than a share: how long it lasts, on one scale for all. */
+.ledger {
+  display: grid;
+  grid-template-columns: repeat(var(--n), minmax(0, 1fr));
+  gap: var(--gutter);
+}
+.ledger section {
+  grid-column: span var(--span);
+  padding: 14px 10px 10px;
+  border-radius: 26px;
+  background: var(--card);
+  box-shadow: var(--shade);
+}
+.ledger header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 12px 7px;
+}
+.ledger header span {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.supplies {
+  display: grid;
+  grid-template-columns: repeat(var(--span), minmax(0, 1fr));
+  column-gap: calc(var(--gutter) + 20px);
+}
+.supply {
+  --press: 0.985;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 7px;
+  padding: 7px 12px 11px;
+  border-radius: 18px;
+  text-align: left;
+}
+.supply[data-void] {
+  animation: appear 0.5s 0.2s both;
+}
+.supply:focus-visible {
+  background: var(--hover);
+}
+@media (hover: hover) {
+  .supply:hover {
+    background: var(--hover);
+  }
+}
+.supply-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  /* A line of its sum, also before there is one. */
+  min-height: calc(23px * 1.2);
+}
+/* What stands beside the name goes first if the sum needs the room. */
+.supply-name {
+  flex: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 8px;
+  height: 1.5em;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 15px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.supply-name > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.supply-name small {
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 420;
+}
+.supply .balance {
+  font-size: 23px;
+  font-weight: 380;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+}
+.supply .balance small {
+  font-size: 12.5px;
+  margin-left: 4px;
+}
+.supply .balance .currency {
+  margin: 0 2px 0 0;
+}
+/* A groove four weeks long, and in it a bar of the same metal as the arcs. The middle
+   of its round end is the day on which nothing is left. */
+.run {
+  --h: 28px;
+  --way: calc(100% - var(--h));
+  --bed: light-dark(#eeeef1, #17161a);
+  position: relative;
+  container-type: inline-size;
+  height: var(--h);
+  border-radius: 99px;
+  background: linear-gradient(light-dark(#e4e4e8, #0f0e11), var(--bed) 34%);
+  overflow: hidden;
+  transition: --t 1.1s var(--ease);
+}
+/* Over the inline value. */
+@starting-style {
+  .run {
+    --t: 0 !important;
+  }
+}
+/* The weeks, as on a ruler. */
+.run::before {
+  content: "";
+  position: absolute;
+  inset: auto auto 0 calc(var(--h) / 2);
+  width: calc(var(--way) * 0.75);
+  height: 4px;
+  background: linear-gradient(90deg, #0000 calc(100% - 1px), light-dark(#1c1b2047, #ffffff40) 0) 0
+    0 / calc(100% / 3);
+}
+.run-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: calc(var(--h) + var(--way) * var(--t));
+  border-radius: 99px;
+}
+.run-fill,
+.bar::before {
+  background:
+    linear-gradient(
+      light-dark(#ffffff38, #ffffff1f),
+      light-dark(#ffffff14, #ffffff0a) 30%,
+      #0000 52%,
+      light-dark(#1c1b2017, #0000002b)
+    ),
+    /* Brushed along its length. */
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='600' height='28'%3E%3Cfilter id='a' x='0' y='0' width='1' height='1'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.003 .6' numOctaves='2' seed='4'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0.62 0 0 0 -.22'/%3E%3C/filter%3E%3Crect width='600' height='28' filter='url(%23a)'/%3E%3C/svg%3E"),
+    linear-gradient(100deg, #0000 22%, light-dark(#ffffff3d, #ffffff24) 44%, #0000 66%) 0 0 / 100cqw
+      100%,
+    linear-gradient(
+      90deg,
+      light-dark(
+        color-mix(in oklab, var(--tone) 52%, #fff),
+        color-mix(in oklab, var(--tone) 64%, var(--card))
+      ),
+      var(--tone)
+    );
+  box-shadow: inset 0 1px 0.5px light-dark(#ffffff59, #ffffff40);
+}
+.run .cap {
+  --logo: calc(var(--h) * 0.6);
+  position: absolute;
+  top: 2px;
+  left: calc(2px + var(--way) * var(--t));
+  width: calc(var(--h) - 4px);
+  height: calc(var(--h) - 4px);
+}
+/* From here on it is full again. */
+.run-back {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: calc(var(--h) / 2 + var(--way) * (1 - var(--from)));
+  border-radius: 99px;
+  background: linear-gradient(
+    90deg,
+    color-mix(in oklab, var(--own) 12%, transparent),
+    color-mix(in oklab, var(--own) 30%, transparent) 60%
+  );
+}
+.run-words {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  /* No room for the date beside the words: it wraps out of sight. */
+  flex-wrap: wrap;
+  align-content: flex-start;
+  justify-content: space-between;
+  column-gap: 10px;
+  padding: 0 12px 0 calc(var(--h) + 9px + var(--way) * var(--t));
+  color: var(--body);
+  font-size: 13px;
+  line-height: 1;
+  white-space: nowrap;
+}
+.run-words > span {
+  height: var(--h);
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  animation: appear 0.4s 0.3s both;
+}
+.run-words [data-level="less"],
+.run-words [data-level="low"] {
+  color: var(--warning);
+  font-weight: 480;
+}
+.run-words [data-level="low"] {
+  color: var(--negative);
+}
+.run-words svg {
+  width: 14px;
+  height: 14px;
+}
+.run-date {
+  color: var(--body);
+  font-size: 12.5px;
+}
+.run[data-inside] :is(.run-words, .run-date, [data-level]) {
+  color: color-mix(in oklab, var(--tone) 7%, #08070a);
+}
+.run[data-inside] .run-words {
+  column-gap: 16px;
+  justify-content: flex-end;
+  padding: 0 calc(var(--h) + 8px + var(--way) * (1 - var(--t))) 0 12px;
+  font-weight: 480;
+}
+
+/* A low window still holds everything. */
+@media (max-height: 840px) and (min-width: 1181px) {
+  main.overview {
+    gap: 18px;
+    padding-block: 6px 22px;
+  }
+  .models {
+    --rest: calc(176px + 80.5px * var(--lines));
+  }
+}
+@media (max-width: 1180px) {
+  .models {
+    --tall: calc((100vw - 358px) * 0.517);
+  }
+  .ledger {
+    grid-template-columns: 100%;
+  }
+  .ledger section {
+    grid-column: 1;
+  }
+  .supplies {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+/* No room beside the arcs: the figures stand below them. */
+@media (max-width: 1000px) {
+  .models {
+    grid-template-columns: 100%;
+    row-gap: 40px;
+  }
+  .stage {
+    width: min(720px, 100%);
+  }
+  .roster {
+    --size: 48px;
+    --name: 16px;
+    --small: 13.5px;
+    grid-template-columns: repeat(3, auto minmax(0, 1fr));
+    row-gap: 26px;
+    max-height: none;
+    padding-inline: 22px 0;
+  }
+  .model {
+    grid-column: span 2;
+  }
+}
+@media (max-width: 800px) {
+  .roster {
+    grid-template-columns: repeat(2, auto minmax(0, 1fr));
+  }
+}
+@media (max-width: 760px) {
+  main.overview {
+    min-height: 0;
+    padding-block: 20px 32px;
+  }
+  .models {
+    row-gap: 30px;
+  }
+  .stage {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    /* The sentence and three lines, also before there is anything to say. */
+    grid-template-rows: minmax(106px, auto) auto;
+    gap: 12px;
+  }
+  .statement {
+    --type: clamp(22px, 7.2vw, 30px);
+    position: static;
+    grid-area: 1 / 1;
+    gap: 1px;
+    align-content: start;
+    font-size: 13px;
+  }
+  .statement[data-hold] {
+    visibility: hidden;
+  }
+  .statement .say {
+    margin-bottom: 4px;
+  }
+  .statement > p:not(.say) {
+    max-width: 100%;
+  }
+  .stage > .arcs {
+    grid-row: 2;
+  }
+  .roster {
+    grid-template-columns: auto minmax(0, 1fr);
+    --size: 54px;
+    --name: 18px;
+    --small: 14.5px;
+    column-gap: 18px;
+    row-gap: 20px;
+    padding-inline: 18px 0;
+  }
+  /* Further down the page nobody would know why. */
+  .model[data-off] > * {
+    opacity: 1;
+  }
+  .ledger section {
+    padding: 14px 6px 8px;
+    border-radius: 22px;
+  }
+  .supplies {
+    grid-template-columns: 100%;
+  }
+}
+@media print {
+  main.overview {
+    min-height: 0;
+  }
+}

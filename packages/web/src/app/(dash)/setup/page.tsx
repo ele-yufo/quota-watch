@@ -1,430 +1,588 @@
 "use client";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type FormEvent,
+} from "react";
+import { Check, ChevronRight, KeyRound, Plus, Search, ShieldCheck, Unplug, X } from "lucide-react";
+import { Blank, Loading, Sheet, Shell } from "@/components/Chrome";
+import { ServiceIcon } from "@/components/Identity";
+import { Left } from "@/components/Say";
+import { Segmented } from "@/components/Controls";
+import type { DaemonStatus, QuotaApiProvider } from "@/lib/types";
+import { failure, query } from "@/lib/client";
+import { amount, health, present, remaining, unit, type Channel } from "@/lib/quota";
+import { css, toneOf } from "@/lib/tone";
+import type { ProviderAuthMeta } from "@quota-watch/core";
 
-import { useCallback, useEffect, useState } from "react";
-import Link from "next/link";
-import type { DaemonStatus } from "@/lib/types";
-import { PrivacyNote } from "@/components/PrivacyNote";
-
-interface CredentialField {
-  key: string;
-  label: string;
-  hint?: string;
-}
-interface ProviderAuthMeta {
-  slug: string;
-  displayName: string;
-  authKind: "oauth-file" | "api-key";
-  cliSource?: string;
-  cliLoginHint?: string;
-  fields?: CredentialField[];
-  envVar?: string;
-  available?: boolean;
-}
-interface Configured {
-  id: string;
-  provider: string;
-  displayName: string;
-  enabled: boolean;
-}
-interface ProvidersResp {
-  meta: ProviderAuthMeta[];
-  configured: Configured[];
-}
-interface ScanResp {
+type Config = { id: string; provider: string; displayName: string; enabled: boolean };
+type Providers = { meta: ProviderAuthMeta[]; configured: Config[] };
+type Scan = {
   found: boolean;
-  source?: string;
   account?: string;
-  expiresAt?: number;
   expired?: boolean;
-  importable?: boolean;
+  source?: string;
   hint?: string;
-  reason?: string;
-}
+  importable?: boolean;
+};
+type Save = (slug: string, body: Record<string, unknown>) => void;
+const json = (method: string, body: unknown) => ({
+  method,
+  body: JSON.stringify(body),
+  headers: { "Content-Type": "application/json" },
+});
 
-export default function SetupPage() {
-  const [data, setData] = useState<ProvidersResp | null>(null);
-  const [daemon, setDaemon] = useState<DaemonStatus | null>(null);
-  const [scans, setScans] = useState<Record<string, ScanResp>>({});
-  const [busy, setBusy] = useState<string | null>(null);
-  const [fieldValues, setFieldValues] = useState<Record<string, Record<string, string>>>({});
-  const [error, setError] = useState<string | null>(null);
-
-  // Dead session (token re-issued, 30d expiry) must bounce to /login — every
-  // other error string ("保存失败"…) makes the user retry a hopeless request.
-  async function guard(res: Response | Promise<Response>): Promise<Response> {
-    const r = await res;
-    if (r.status === 401) {
-      window.location.href = "/login";
-      throw new Error("unauthorized — redirecting to login");
-    }
-    return r;
-  }
-
-  const load = useCallback(async () => {
+function Privacy() {
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
     try {
-      const [providersRes, daemonRes] = await Promise.all([
-        guard(fetch("/api/providers", { cache: "no-store" })),
-        guard(fetch("/api/daemon", { cache: "no-store" })),
-      ]);
-      // A !ok providers response must surface — otherwise `data` stays null
-      // and the user stares at "loading…" forever.
-      if (providersRes.ok) {
-        setData(await providersRes.json());
-      } else {
-        setError(`加载渠道列表失败（HTTP ${providersRes.status}）`);
-      }
-      if (daemonRes.ok) setDaemon(await daemonRes.json());
+      setOpen(localStorage.getItem("qw.privacy.ack") !== "1");
     } catch {
-      setError("加载失败：网络错误");
+      setOpen(true);
     }
   }, []);
-
-  useEffect(() => {
-    load();
-  }, [load]);
-
-  async function scan(slug: string) {
-    setBusy(slug);
-    setError(null);
-    try {
-      const r = await guard(fetch(`/api/auth/scan?slug=${slug}`, { cache: "no-store" }));
-      const res: ScanResp = await r.json();
-      setScans((s) => ({ ...s, [slug]: res }));
-    } catch {
-      setError("扫描失败");
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  async function connect(slug: string, autoImport = false) {
-    setBusy(slug);
-    setError(null);
-    const values = fieldValues[slug] ?? {};
-    const optionalCreds = Object.fromEntries(
-      Object.entries(values)
-        .map(([k, v]) => [k, v.trim()])
-        .filter(([, v]) => Boolean(v)),
-    );
-    const payload = autoImport
-      ? { slug, autoImport: true }
-      : Object.keys(optionalCreds).length > 0
-        ? { slug, credentials: optionalCreds }
-        : { slug };
-    try {
-      const r = await guard(fetch("/api/providers", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      }));
-      if (!r.ok) setError(await r.json().then((b) => b.error).catch(() => "连接失败"));
-      else setFieldValues((v) => ({ ...v, [slug]: {} }));
-      await load();
-    } catch {
-      setError("连接失败：网络错误");
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  async function saveFields(slug: string, fields: CredentialField[]) {
-    const values = fieldValues[slug] ?? {};
-    if (fields.some((f) => !values[f.key]?.trim())) return;
-    setBusy(slug);
-    setError(null);
-    try {
-      const r = await guard(fetch("/api/providers", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ slug, credentials: values }),
-      }));
-      if (!r.ok) setError(await r.json().then((b) => b.error).catch(() => "保存失败"));
-      else setFieldValues((v) => ({ ...v, [slug]: {} }));
-      await load();
-    } catch {
-      setError("保存失败：网络错误");
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  async function remove(id: string) {
-    setError(null);
-    try {
-      const r = await guard(fetch(`/api/providers?id=${encodeURIComponent(id)}`, { method: "DELETE" }));
-      if (!r.ok) {
-        const body = await r.json().catch(() => null);
-        setError(body?.error ?? `移除失败（HTTP ${r.status}）`);
-        return;
-      }
-      await load();
-    } catch {
-      setError("移除失败：网络错误");
-    }
-  }
-
-  async function toggleEnabled(cfg: Configured) {
-    setBusy(cfg.id);
-    setError(null);
-    try {
-      const r = await guard(fetch("/api/providers", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: cfg.id, enabled: !cfg.enabled }),
-      }));
-      if (!r.ok) setError(await r.json().then((b) => b.error).catch(() => "切换失败"));
-      await load();
-    } catch {
-      setError("切换失败：网络错误");
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  const configuredCount = data?.configured.length ?? 0;
-
+  if (!open) return null;
   return (
-    <main className="max-w-[820px] mx-auto px-8 py-6 pb-20">
-      <header className="flex items-baseline justify-between pb-3 mb-6 border-b-[3px] border-ink">
-        <div>
-          <Link
-            href="/"
-            className="font-mono text-[11px] tracking-[0.14em] uppercase text-ink-3 hover:text-ink"
-          >
-            ← dashboard
-          </Link>
-          <h1 className="font-serif font-semibold text-[28px] leading-none tracking-[-0.02em] text-ink mt-2">
-            setup
-          </h1>
-        </div>
-      </header>
-
-      <PrivacyNote />
-
-      {/* Progress: the two things that must both be true before data flows */}
-      <div className="grid grid-cols-2 gap-3 mb-8">
-        <StepCard
-          index={1}
-          title="连接渠道"
-          done={configuredCount > 0}
-          detail={configuredCount > 0 ? `${configuredCount} 个已连接` : "至少连接一个"}
-        />
-        <StepCard
-          index={2}
-          title="daemon 采集中"
-          done={daemon?.running === true}
-          detail={
-            daemon?.running
-              ? `pid ${daemon.pid} · 每 ~10s 采集`
-              : "终端执行：quota-watch daemon start"
-          }
-        />
-      </div>
-
-      <p className="font-serif italic text-[14px] text-ink-2 mb-8 max-w-[600px]">
-        OAuth 类（Claude / Codex / Antigravity）复用本机 CLI 已登录的凭证——点「扫描」即可导入，
-        token 过期自动保活。API key / Cookie 类直接填表单，OpenCode Go 若配置过社区 CLI 可一键导入。
-      </p>
-
-      {error && (
-        <div className="font-serif italic text-[13px] text-vermillion mb-6 border-l-2 border-vermillion pl-3">
-          {error}
-        </div>
-      )}
-
-      {!data && <div className="font-serif italic text-ink-3">loading…</div>}
-      {data && (
-        <div className="space-y-4">
-          {data.meta.filter((m) => m.available !== false).map((m) => {
-            const cfg = data.configured.find((c) => c.provider === m.slug);
-            const scanRes = scans[m.slug];
-            const values = fieldValues[m.slug] ?? {};
-            const fields = m.fields ?? [];
-            const canScan = m.authKind === "oauth-file" || m.slug === "opencode-go";
-
-            return (
-              <article key={m.slug} className="border border-line bg-paper px-6 py-5">
-                <div className="flex items-baseline justify-between mb-1">
-                  <h3 className="font-serif italic text-[19px] text-ink">{m.displayName}</h3>
-                  <span className="font-mono text-[10px] tracking-[0.14em] uppercase text-ink-4">
-                    {m.authKind === "oauth-file" ? "oauth · cli" : m.slug === "opencode-go" ? "cookie" : "api key"}
-                  </span>
-                </div>
-                {!cfg && (
-                  <p className="font-serif italic text-[12px] text-ink-3 mb-3">
-                    {m.authKind === "oauth-file"
-                      ? "自动 · 复用本机官方 CLI 凭据，扫描即可，无需手填"
-                      : m.slug === "opencode-go"
-                        ? "半自动 · 配过社区 CLI 可一键导入，否则手填 Workspace + Cookie"
-                        : "手动 · 填一次 API key"}
-                  </p>
-                )}
-
-                {cfg ? (
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="font-serif italic text-[13px] text-ink-2">
-                      ✓ {cfg.displayName} — {cfg.enabled ? "connected" : "已暂停（不采集、不显示）"}
-                    </span>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        onClick={() => toggleEnabled(cfg)}
-                        disabled={busy === cfg.id}
-                        role="switch"
-                        aria-checked={cfg.enabled}
-                        title={cfg.enabled ? "暂停采集并从前台隐藏" : "恢复采集并显示"}
-                        className={`font-mono text-[11px] border px-2 py-0.5 disabled:opacity-40 ${
-                          cfg.enabled
-                            ? "text-ink border-ink/40 hover:bg-ink/5"
-                            : "text-ochre border-ochre/50 hover:bg-ochre/10"
-                        }`}
-                      >
-                        {busy === cfg.id ? "…" : cfg.enabled ? "on" : "off"}
-                      </button>
-                      <button
-                        onClick={() => remove(cfg.id)}
-                        className="font-mono text-[11px] text-vermillion border border-vermillion/40 px-2 py-0.5 hover:bg-vermillion/10"
-                      >
-                        remove
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="space-y-3">
-                    {canScan && (
-                      <div className="space-y-2">
-                        {m.authKind === "oauth-file" && fields.length > 0 && (
-                          <div className="space-y-2">
-                            {fields.map((f) => (
-                              <input
-                                key={f.key}
-                                type="text"
-                                placeholder={f.hint ? `${f.label} — ${f.hint}` : f.label}
-                                value={values[f.key] ?? ""}
-                                onChange={(e) =>
-                                  setFieldValues((v) => ({
-                                    ...v,
-                                    [m.slug]: { ...v[m.slug], [f.key]: e.target.value },
-                                  }))
-                                }
-                                className="w-full bg-transparent border border-line font-mono text-[12px] text-ink px-3 py-1.5 outline-none focus:border-ink/60"
-                              />
-                            ))}
-                          </div>
-                        )}
-                        <div className="flex items-center gap-3 flex-wrap">
-                          <button
-                            onClick={() => scan(m.slug)}
-                            disabled={busy === m.slug}
-                            className="font-mono text-[11px] text-ink border border-ink/40 px-3 py-1 hover:bg-ink/5 disabled:opacity-40"
-                          >
-                            {busy === m.slug ? "scanning…" : "扫描本机凭据"}
-                          </button>
-                          {scanRes?.found && (
-                            <>
-                              <span className="font-serif italic text-[12px] text-ink-2">
-                                已检测到
-                                {scanRes.account ? ` · ${scanRes.account}` : ""}
-                                {scanRes.expired ? " · 已过期，将自动刷新" : ""}
-                              </span>
-                              <button
-                                onClick={() => connect(m.slug, Boolean(scanRes.importable))}
-                                disabled={busy === m.slug}
-                                className="font-mono text-[11px] text-paper bg-ink px-3 py-1 hover:bg-ink/80 disabled:opacity-40"
-                              >
-                                {scanRes.importable ? "一键导入" : "connect"}
-                              </button>
-                            </>
-                          )}
-                          {scanRes && !scanRes.found && (
-                            <span className="font-serif italic text-[12px] text-ink-3">
-                              {scanRes.hint ?? m.cliLoginHint ?? "未找到本机凭据"}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    )}
-
-                    {m.authKind === "api-key" && fields.length > 0 && (
-                      <div className="space-y-2">
-                        {m.envVar && (
-                          <button
-                            onClick={() => connect(m.slug, true)}
-                            disabled={busy === m.slug}
-                            className="font-mono text-[11px] text-ink border border-ink/40 px-3 py-1 hover:bg-ink/5 disabled:opacity-40"
-                          >
-                            {busy === m.slug ? "导入中…" : `从 ~/.shell_env 导入 ${m.envVar}`}
-                          </button>
-                        )}
-                        {fields.map((f) => (
-                          <div key={f.key}>
-                            <input
-                              type="password"
-                              placeholder={f.hint ? `${f.label} — ${f.hint}` : f.label}
-                              value={values[f.key] ?? ""}
-                              onChange={(e) =>
-                                setFieldValues((v) => ({
-                                  ...v,
-                                  [m.slug]: { ...v[m.slug], [f.key]: e.target.value },
-                                }))
-                              }
-                              className="w-full bg-transparent border border-line font-mono text-[12px] text-ink px-3 py-1.5 outline-none focus:border-ink/60"
-                            />
-                          </div>
-                        ))}
-                        <button
-                          onClick={() => saveFields(m.slug, fields)}
-                          disabled={
-                            busy === m.slug || fields.some((f) => !values[f.key]?.trim())
-                          }
-                          className="font-mono text-[11px] text-paper bg-ink px-3 py-1.5 hover:bg-ink/80 disabled:opacity-40"
-                        >
-                          save
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </article>
-            );
-          })}
-        </div>
-      )}
-
-      <div className="mt-10 border-t border-line pt-5 space-y-1.5">
-        <p className="font-mono text-[11px] text-ink-4 leading-relaxed">
-          保存后回{" "}
-          <Link href="/" className="underline hover:text-ink">
-            dashboard
-          </Link>{" "}
-          查看；采集节奏 ~10s，可在 ~/.quota-watch/config.json 调整。
+    <aside className="privacy panel rim">
+      <ShieldCheck />
+      <div>
+        <h2>凭据保存在运行采集服务的设备上</h2>
+        <p>
+          采集时可复用本机 CLI
+          登录，部分服务会更新并写回凭据。手动添加的密钥保存在本地数据库，网页不会再显示。移除渠道会清除本应用保存的凭据，不会退出官方
+          CLI。
         </p>
       </div>
-    </main>
+      <button
+        className="icon-btn"
+        aria-label="关闭凭据说明"
+        onClick={() => {
+          setOpen(false);
+          try {
+            localStorage.setItem("qw.privacy.ack", "1");
+          } catch {}
+        }}
+      >
+        <X />
+      </button>
+    </aside>
   );
 }
 
-function StepCard({
-  index,
-  title,
-  done,
-  detail,
+function HintText({ text }: { text: string }) {
+  return text
+    .split(/(`[^`]+`)/g)
+    .map((part, i) =>
+      part.length > 1 && part.startsWith("`") && part.endsWith("`") ? (
+        <code key={i}>{part.slice(1, -1)}</code>
+      ) : (
+        part
+      ),
+    );
+}
+
+function Connector({
+  meta: m,
+  current,
+  busy,
+  save,
+  remove,
 }: {
-  index: number;
-  title: string;
-  done: boolean;
-  detail: string;
+  meta: ProviderAuthMeta;
+  current?: Config;
+  busy: boolean;
+  save: Save;
+  remove: () => void;
 }) {
+  const [values, setValues] = useState<Record<string, string>>({});
+  const [scan, setScan] = useState<Scan>();
+  const [scanning, setScanning] = useState(false);
+  const [error, setError] = useState("");
+  const [confirm, setConfirm] = useState(false);
+  const [cookie, setCookie] = useState(false);
+  const oauth = m.authKind === "oauth-file";
+  const isGo = m.slug === "opencode-go";
+  const fields = (m.fields ?? []).filter(
+    (f) => !isGo || (cookie ? f.key !== "apiKey" : f.key === "apiKey"),
+  );
+  const off = busy || scanning;
+  async function detect() {
+    setScanning(true);
+    setError("");
+    try {
+      setScan(await query<Scan>("/api/auth/scan?slug=" + encodeURIComponent(m.slug)));
+    } catch (e) {
+      setError(failure(e));
+    } finally {
+      setScanning(false);
+    }
+  }
+  function submit(e: FormEvent) {
+    e.preventDefault();
+    if (off) return;
+    const credentials = Object.fromEntries(
+      fields.map((f) => [f.key, values[f.key]?.trim()]).filter(([, value]) => value),
+    );
+    save(m.slug, { credentials });
+  }
   return (
-    <div className={`border px-4 py-3 ${done ? "border-line bg-paper" : "border-ink/40 bg-paper-2"}`}>
-      <div className="flex items-baseline gap-2">
-        <span className={`font-mono text-[11px] ${done ? "text-ink-3" : "text-vermillion"}`}>
-          {done ? "✓" : index}
+    <>
+      <div className="detail-head">
+        <span className="cap">
+          <ServiceIcon id={m.slug} />
         </span>
-        <span className="font-serif text-[14px] text-ink">{title}</span>
+        <h3>{current?.displayName ?? m.displayName}</h3>
+        <span>{current ? (current.enabled ? "正在采集" : "已暂停") : "未连接"}</span>
       </div>
-      <p className="font-mono text-[10px] text-ink-4 mt-1 truncate" title={detail}>
-        {detail}
-      </p>
+      {m.available === false ? (
+        <p>暂不支持连接此服务。</p>
+      ) : (
+        <>
+          {isGo && (
+            <Segmented
+              label="连接方式"
+              options={[
+                ["", "API Key"],
+                ["cookie", "Cookie"],
+              ]}
+              value={cookie ? "cookie" : ""}
+              onChange={(value) => {
+                setCookie(!!value);
+                setError("");
+              }}
+            />
+          )}
+          {(oauth || cookie) && (
+            <div className="detect">
+              <p>
+                <HintText text={m.cliLoginHint ?? "检测采集设备上已有的登录凭据。"} />
+              </p>
+              <button className="btn" disabled={off} onClick={detect}>
+                <Search />
+                {scanning ? "检测中…" : "检测本机凭据"}
+              </button>
+              {scan && (
+                <p role="status">
+                  {scan.found
+                    ? "已检测到 " +
+                      (scan.account ?? scan.source ?? "凭据") +
+                      (scan.expired ? "，登录已过期" : "")
+                    : (scan.hint ?? "未检测到登录凭据")}
+                </p>
+              )}
+              {error && (
+                <p className="bad" role="alert">
+                  {error}
+                </p>
+              )}
+              {cookie && scan?.found && scan.importable && (
+                <button
+                  className="btn primary"
+                  disabled={off}
+                  onClick={() => save(m.slug, { autoImport: true })}
+                >
+                  导入 Cookie
+                </button>
+              )}
+            </div>
+          )}
+          <form onSubmit={submit} className="connection">
+            {m.envVar && !cookie && (
+              <button
+                type="button"
+                className="btn"
+                disabled={off}
+                onClick={() =>
+                  save(m.slug, { autoImport: true, ...(isGo ? { source: "env" } : {}) })
+                }
+              >
+                <KeyRound />
+                导入 {m.envVar}
+              </button>
+            )}
+            {fields.map((f) => (
+              <label key={f.key}>
+                {f.label}
+                <input
+                  type="password"
+                  autoComplete="new-password"
+                  value={values[f.key] ?? ""}
+                  disabled={off}
+                  required={!oauth}
+                  onChange={(e) => setValues({ ...values, [f.key]: e.target.value })}
+                />
+                {f.hint && (
+                  <small>
+                    <HintText text={f.hint} />
+                  </small>
+                )}
+              </label>
+            ))}
+            <button
+              type="submit"
+              className="btn primary"
+              disabled={off || (!oauth && fields.some((f) => !values[f.key]?.trim()))}
+            >
+              {busy ? "处理中…" : current ? (oauth ? "重新连接" : "保存新凭据") : "连接服务"}
+            </button>
+          </form>
+        </>
+      )}
+      {current && (
+        <div className="remove">
+          {!confirm ? (
+            <button className="link bad" disabled={off} onClick={() => setConfirm(true)}>
+              <Unplug />
+              移除渠道
+            </button>
+          ) : (
+            <>
+              <p>移除 {current.displayName} 及其本地凭据和配额记录？此操作无法撤销。</p>
+              <div className="buttons">
+                <button className="btn" disabled={off} onClick={() => setConfirm(false)}>
+                  取消
+                </button>
+                <button className="btn danger" disabled={off} onClick={remove}>
+                  确认移除
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+    </>
+  );
+}
+
+/** What a connected account last said, in one line. */
+function State({
+  config,
+  channel,
+  now,
+  failed,
+}: {
+  config: Config;
+  channel?: Channel;
+  now: number;
+  failed: boolean;
+}) {
+  if (!config.enabled) return <small>已暂停</small>;
+  const w = channel?.primary;
+  // The answer has every account but the one of a pair that is not in use now.
+  if (!channel && !failed) return <small>{now ? "备用中，首页不显示" : "正在读取"}</small>;
+  const issue = channel ? health(channel, now) : "读取失败";
+  if (issue) return <small className="issue">{issue}</small>;
+  return (
+    <small>
+      {!w ? (
+        "正在采集"
+      ) : w.windowKind === "balance" ? (
+        <>
+          剩余{" "}
+          <b className="left" data-level={remaining(w) > 0 ? undefined : "low"}>
+            {amount(w)}
+          </b>{" "}
+          {unit(w)}
+        </>
+      ) : (
+        <>
+          剩余 <Left value={w.remainingPct} />
+        </>
+      )}
+    </small>
+  );
+}
+
+export default function Setup() {
+  const [data, setData] = useState<Providers>();
+  const [online, setOnline] = useState<boolean>();
+  const [channels, setChannels] = useState(new Map<string, Channel>());
+  const [readAt, setReadAt] = useState(0);
+  const [unread, setUnread] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [filter, setFilter] = useState("");
+  const [selected, setSelected] = useState<{ id: string } | { slug: string } | null>(null);
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
+  const waiting = useRef(new Set<string>());
+  const readings = useCallback(async () => {
+    const [status, quota] = await Promise.all([
+      query<DaemonStatus>("/api/daemon").catch(() => null),
+      query<QuotaApiProvider[]>("/api/quota").catch(() => null),
+    ]);
+    setOnline(status?.running ?? false);
+    // What was read before stays; its age tells when it is out of date.
+    if (quota) setChannels(new Map(quota.map((p) => [p.providerId, present(p)])));
+    setUnread(!quota);
+    setReadAt(Date.now());
+  }, []);
+  const load = useCallback(async () => {
+    setError("");
+    try {
+      const [d] = await Promise.all([query<Providers>("/api/providers"), readings()]);
+      setData(d);
+    } catch (e) {
+      setError(failure(e));
+    }
+  }, [readings]);
+  useEffect(() => {
+    const id = new URLSearchParams(window.location.search).get("id");
+    if (id) setSelected({ id });
+    void load();
+    // A first reading arrives some seconds after a service was connected.
+    const again = () => {
+      if (!document.hidden) void readings();
+    };
+    const timer = setInterval(again, 10_000);
+    document.addEventListener("visibilitychange", again);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", again);
+    };
+  }, [load, readings]);
+  useEffect(() => {
+    if (!message) return;
+    const timer = setTimeout(() => setMessage(""), 3200);
+    return () => clearTimeout(timer);
+  }, [message]);
+  function close() {
+    setSelected(null);
+    setError("");
+    if (window.location.search) window.history.replaceState(null, "", "/setup");
+  }
+  async function update(url: string, init: RequestInit, done: string) {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    setMessage("");
+    try {
+      await query(url, init, 25000);
+      close();
+      setMessage(done);
+      await load();
+    } catch (e) {
+      setError(failure(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  /** The switch moves at once, and back again if the change was refused. */
+  async function toggle(c: Config) {
+    if (waiting.current.has(c.id)) return;
+    waiting.current.add(c.id);
+    const show = (enabled: boolean) =>
+      setData(
+        (d) =>
+          d && {
+            ...d,
+            configured: d.configured.map((x) => (x.id === c.id ? { ...x, enabled } : x)),
+          },
+      );
+    show(!c.enabled);
+    setError("");
+    setMessage("");
+    try {
+      await query("/api/providers", json("PATCH", { id: c.id, enabled: !c.enabled }), 25000);
+      setMessage(c.displayName + (c.enabled ? " 已暂停" : " 已启用"));
+      void readings();
+    } catch (e) {
+      show(c.enabled);
+      setError(failure(e));
+    } finally {
+      waiting.current.delete(c.id);
+    }
+  }
+  const current =
+    selected && "id" in selected ? data?.configured.find((c) => c.id === selected.id) : undefined;
+  const selectedSlug =
+    current?.provider ?? (selected && "slug" in selected ? selected.slug : undefined);
+  const meta = data?.meta.find((m) => m.slug === selectedSlug);
+  const match = (s: string) => s.toLowerCase().includes(filter.trim().toLowerCase());
+  const options =
+    data?.meta.filter((m) => !data.configured.some((c) => c.provider === m.slug)) ?? [];
+  const connected = data?.configured.filter((c) => match(c.displayName + " " + c.provider)) ?? [];
+  const available = options.filter((m) => match(m.displayName + " " + m.slug));
+  const problem = error && (
+    <div className="warning" role="alert">
+      {error}
     </div>
+  );
+
+  const registry = new Map(data?.meta.map((m) => [m.slug, m]));
+  const category = (kind: string) =>
+    connected
+      .filter((c) => (registry.get(c.provider)?.category ?? "llm") === kind)
+      .sort(
+        (a, b) =>
+          (registry.get(a.provider)?.displayPriority ?? 0) -
+          (registry.get(b.provider)?.displayPriority ?? 0),
+      );
+  const lms = category("llm");
+  const others = [
+    ["媒体服务", category("media")],
+    ["GPU 服务", category("gpu")],
+  ] as const;
+  const running = data?.configured.filter((c) => c.enabled).length ?? 0;
+  function group(title: string, list: Config[]) {
+    if (!list.length) return null;
+    return (
+      <section key={title} className="panel rim">
+        <div className="section-bar">
+          <h2>{title}</h2>
+          <span className="hint count">
+            已启用 {list.filter((c) => c.enabled).length} / {list.length}
+          </span>
+        </div>
+        {list.map((c) => (
+          <div
+            key={c.id}
+            className="config-line"
+            data-paused={!c.enabled || undefined}
+            style={{ "--tone": css(toneOf(c.provider)) } as CSSProperties}
+          >
+            <button
+              className="config-open"
+              aria-haspopup="dialog"
+              onClick={() => {
+                setError("");
+                setSelected({ id: c.id });
+              }}
+              disabled={busy || !registry.has(c.provider)}
+            >
+              <span className="cap">
+                <ServiceIcon id={c.provider} />
+              </span>
+              <span>
+                {c.displayName}
+                <State config={c} channel={channels.get(c.id)} now={readAt} failed={unread} />
+              </span>
+              <ChevronRight />
+            </button>
+            <button
+              role="switch"
+              type="button"
+              className="switch"
+              disabled={busy}
+              aria-checked={c.enabled}
+              aria-label={"采集 " + c.displayName}
+              onClick={() => toggle(c)}
+            >
+              <i />
+            </button>
+          </div>
+        ))}
+      </section>
+    );
+  }
+  return (
+    <Shell page="setup" offline={online === false}>
+      <div className="page-title">
+        <h1>
+          <span className="metal">
+            {!data ? "渠道设置" : running ? `${running} 个服务正在采集` : "没有服务在采集"}
+          </span>
+        </h1>
+        <p>关闭后会暂停采集，并从首页隐藏</p>
+        <label className="search">
+          <Search />
+          <input
+            type="search"
+            placeholder="查找服务"
+            aria-label="查找服务"
+            value={filter}
+            onChange={(e) => setFilter(e.target.value)}
+          />
+        </label>
+      </div>
+      <Privacy />
+      {online === false && (
+        <div className="warning">采集服务离线。请在采集设备上启动 quota-watch daemon。</div>
+      )}
+      {!meta && problem}
+      <div className="toast" role="status" data-on={(message && !error) || undefined}>
+        <Check />
+        {message}
+      </div>
+      {!data ? (
+        error ? (
+          <button className="btn" onClick={load}>
+            重试
+          </button>
+        ) : (
+          <Loading />
+        )
+      ) : (
+        <>
+          {!connected.length && !available.length && <Blank title="没有匹配的服务" />}
+          <div className="settings-grid">
+            {group("模型服务", lms)}
+            {others.some(([, list]) => list.length) && (
+              <div>{others.map(([title, list]) => group(title, list))}</div>
+            )}
+          </div>
+          {available.length > 0 && (
+            <section className="offers">
+              <h2>添加服务</h2>
+              <div>
+                {available.map((m) => (
+                  <button
+                    className="rim"
+                    key={m.slug}
+                    style={{ "--tone": css(toneOf(m.slug)) } as CSSProperties}
+                    disabled={busy || m.available === false}
+                    onClick={() => {
+                      setError("");
+                      setSelected({ slug: m.slug });
+                    }}
+                  >
+                    <span className="cap">
+                      <ServiceIcon id={m.slug} />
+                    </span>
+                    <span>{m.displayName}</span>
+                    {m.available === false ? <small>暂不可用</small> : <Plus />}
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
+        </>
+      )}
+      {meta && (
+        <Sheet
+          title={current ? "管理渠道" : "添加服务"}
+          busy={busy}
+          channel={meta.slug}
+          tone={css(toneOf(meta.slug))}
+          close={() => {
+            if (!busy) close();
+          }}
+        >
+          <Connector
+            meta={meta}
+            current={current}
+            busy={busy}
+            save={(slug, body) =>
+              update(
+                "/api/providers",
+                json("POST", { slug, id: current?.id, ...body }),
+                meta.displayName + " 已保存",
+              )
+            }
+            remove={() =>
+              current &&
+              update(
+                "/api/providers?id=" + encodeURIComponent(current.id),
+                { method: "DELETE" },
+                current.displayName + " 已移除",
+              )
+            }
+          />
+          {problem}
+        </Sheet>
+      )}
+    </Shell>
   );
 }
