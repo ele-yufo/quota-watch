@@ -134,6 +134,23 @@ export function Shell({
     window.addEventListener("scroll", onScroll, { passive: true });
     return () => window.removeEventListener("scroll", onScroll);
   }, []);
+  // The mark of the current page slides along the bar into the next page. Where the bar
+  // scrolls away it only does so from in view, to a page that opens at its top.
+  useEffect(() => {
+    const bar = top.current!;
+    const leave = (e: Event & { activation?: { navigationType: string } | null }) => {
+      const mark = bar.querySelector("[aria-current]")!.getBoundingClientRect();
+      const away = mark.bottom <= 0 || e.activation?.navigationType === "traverse";
+      bar.classList.toggle("parted", away && getComputedStyle(bar).position !== "sticky");
+    };
+    const back = () => bar.classList.remove("parted");
+    window.addEventListener("pageswap", leave);
+    window.addEventListener("pageshow", back);
+    return () => {
+      window.removeEventListener("pageswap", leave);
+      window.removeEventListener("pageshow", back);
+    };
+  }, []);
   return (
     <>
       <a className="skip" href="#content">

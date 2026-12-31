@@ -1003,6 +1003,20 @@ html[data-theme="dark"] .service-icon[data-service="glm-cn"] img {
     font-size: 16px;
   }
 }
+/* A small screen has no room for a bar that stays: it would lie over the sentence as soon
+   as the page moves a little. It leaves with the page. */
+@media (max-width: 760px), (max-height: 500px) {
+  .topbar {
+    position: relative;
+  }
+  .topbar.raised {
+    background: none;
+    backdrop-filter: none;
+  }
+  .topbar.parted nav [aria-current="page"]::before {
+    view-transition-name: none;
+  }
+}
 @view-transition {
   navigation: auto;
 }
