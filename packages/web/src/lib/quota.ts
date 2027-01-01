@@ -136,36 +136,32 @@ export function clock(date: Date, seconds = false) {
 export function calendar(date: Date) {
   return date.getMonth() + 1 + "月" + date.getDate() + "日";
 }
-/** "12:30 重置" but "2 小时后重置". */
-export const joined = (time: string, word: string) => time + (/\d$/.test(time) ? " " : "") + word;
-export function resetTime(iso: string | null, now: number, relative = false) {
-  if (!iso || !Number.isFinite(Date.parse(iso))) return null;
-  const d = new Date(iso);
-  const ms = d.getTime() - now;
-  if (ms <= 0) return "等待确认";
-  if (relative) {
-    const mins = Math.ceil(ms / 60_000),
-      hours = Math.floor(mins / 60);
-    if (hours >= 24)
-      return (
-        Math.floor(hours / 24) + " 天" + (hours % 24 ? " " + (hours % 24) + " 小时" : "") + "后"
-      );
-    return (
-      (hours > 0 ? hours + " 小时" : "") +
-      (mins % 60 ? (hours ? " " + (mins % 60) + " 分" : (mins % 60) + " 分钟") : "") +
-      "后"
-    );
+const midnight = (t: number) => new Date(t).setHours(0, 0, 0, 0);
+/** How long until then, as finely as it matters: from two days on whole ones, counted by the
+    calendar as people do, from ten hours on whole hours. */
+export function wait(until: number, now: number) {
+  const mins = Math.ceil((until - now) / 60_000);
+  const hours = Math.floor(mins / 60);
+  if (until - now >= 48 * 3_600_000) return `${Math.round((midnight(until) - midnight(now)) / 86_400_000)} 天`;
+  if (hours >= 24) {
+    const rest = Math.min(23, Math.round(mins / 60) - 24);
+    return rest ? `1 天 ${rest} 小时` : "1 天";
   }
-  const today = new Date(now);
-  const tomorrow = new Date(now);
-  tomorrow.setDate(today.getDate() + 1);
-  const prefix =
-    d.toDateString() === today.toDateString()
-      ? "今天"
-      : d.toDateString() === tomorrow.toDateString()
-        ? "明天"
-        : calendar(d);
-  return prefix + " " + clock(d);
+  if (hours >= 10) return `${Math.round(mins / 60)} 小时`;
+  if (hours < 1) return `${mins} 分钟`;
+  return `${hours} 小时${mins % 60 ? ` ${mins % 60} 分` : ""}`;
+}
+/** The moment itself: "15:23" today, "明天 05:00", "1月7日 05:00". */
+export function moment(date: Date, now: number) {
+  const days = Math.round((midnight(date.getTime()) - midnight(now)) / 86_400_000);
+  return (days ? (days === 1 ? "明天 " : calendar(date) + " ") : "") + clock(date);
+}
+/** When a limit returns: "6 天后重置", and in full "6 天后重置（1月7日 05:00）". */
+export function returns(iso: string | null, now: number, word = "重置", full = false) {
+  const at = Date.parse(iso ?? "");
+  if (!Number.isFinite(at)) return null;
+  if (at <= now) return `${word}时间待确认`;
+  return `${wait(at, now)}后${word}` + (full ? `（${moment(new Date(at), now)}）` : "");
 }
 export function detailsTime(iso?: string | null) {
   if (!iso || !Number.isFinite(Date.parse(iso))) return "暂无记录";

@@ -11,7 +11,6 @@ export type ItemProps = {
   p: Channel;
   now: number;
   select: () => void;
-  relative: boolean;
   points: Point[];
   hover: (id: string | null) => void;
 };
@@ -25,9 +24,9 @@ export const pointing = (id: string, hover: (id: string | null) => void) => ({
 export const isLow = (p: Channel) => !!p.primary && levelOf(p.primary.remainingPct) === "low";
 
 /** How much, then who, and one thing to know about it. */
-function Model({ p, now, select, relative, points, hover, dim }: ItemProps & { dim: boolean }) {
+function Model({ p, now, select, points, hover, dim }: ItemProps & { dim: boolean }) {
   const w = p.primary;
-  const { text, more, level } = phrase(p, points, now, relative);
+  const { text, more, level } = phrase(p, points, now);
   return (
     <button
       className="model"
@@ -47,7 +46,7 @@ function Model({ p, now, select, relative, points, hover, dim }: ItemProps & { d
           {p.displayName}
         </span>
         {/* Whatever is shown, all of it is read out. */}
-        <span className="sr-only">{aloud(p, points, now, relative)}</span>
+        <span className="sr-only">{aloud(p, points, now)}</span>
         <span className="phrase" data-level={level} aria-hidden="true">
           <span>{text}</span>
           {more && <span>{more}</span>}

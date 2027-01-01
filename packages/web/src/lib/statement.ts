@@ -1,4 +1,4 @@
-import { calendar, health, joined, label, percent, resetTime, type Channel } from "./quota";
+import { calendar, health, label, percent, returns, type Channel } from "./quota";
 import type { TokenRange, TokenUsageSummary } from "./types";
 import { levelOf, type Level } from "./tone";
 import { type Metric } from "./usage";
@@ -29,10 +29,8 @@ export function windowTitle(p: Channel, w: Channel["windows"][number]) {
     ? "通用周额度"
     : label(w);
 }
-const resets = (iso: string | null, now: number, relative: boolean, word = "重置") => {
-  const time = resetTime(iso, now, relative);
-  return !time ? null : time === "等待确认" ? "重置时间等待确认" : joined(time, word);
-};
+/** There is room here for the moment as well. */
+const resets = (iso: string | null, now: number, word = "重置") => returns(iso, now, word, true);
 /** A login that has run out, or a reading that is no longer recent, says nothing about now. */
 const current = (p: Channel, now: number) =>
   !!p.primary &&
@@ -40,10 +38,10 @@ const current = (p: Channel, now: number) =>
   Date.parse(p.poll?.lastOkAt ?? "") > now - 10 * 60_000;
 const lines = (...notes: (string | null | false)[]) => notes.filter((s): s is string => !!s);
 /** Which shorter limit is used up, and when it is back. */
-const pause = (p: Channel, w: Channel["windows"][number], now: number, relative: boolean) => {
+const pause = (p: Channel, w: Channel["windows"][number], now: number) => {
   const name = windowTitle(p, w);
   const said = `${name}${name.endsWith("额度") ? "" : "额度"}用完`;
-  return lines(said, resets(w.resetAt, now, relative, "恢复")).join("，");
+  return lines(said, resets(w.resetAt, now, "恢复")).join("，");
 };
 const left = (p: Channel) => p.primary!.remainingPct;
 
@@ -51,7 +49,6 @@ const left = (p: Channel) => p.primary!.remainingPct;
 export function aboutOne(
   p: Channel,
   now: number,
-  relative = false,
   ahead: string | null = null,
   beside = "",
 ): Statement {
@@ -60,7 +57,7 @@ export function aboutOne(
   if (w.remainingPct <= 0) {
     const notes = lines(
       current(p, now) ? windowTitle(p, w) : health(p, now),
-      resets(awaited(p)!.resetAt, now, relative, "恢复"),
+      resets(awaited(p)!.resetAt, now, "恢复"),
     );
     return {
       who: p.displayName,
@@ -74,8 +71,8 @@ export function aboutOne(
       who: p.displayName,
       what: `还剩 ${percent(w.remainingPct)}%`,
       notes: [
-        lines(windowTitle(p, w), resets(w.resetAt, now, relative)).join("，"),
-        lines(pause(p, stop, now, relative), beside).join("，"),
+        lines(windowTitle(p, w), resets(w.resetAt, now)).join("，"),
+        lines(pause(p, stop, now), beside).join("，"),
       ],
     };
   const more = beside || ahead;
@@ -84,15 +81,15 @@ export function aboutOne(
     what: `还剩 ${percent(w.remainingPct)}%`,
     notes:
       more && current(p, now)
-        ? [lines(windowTitle(p, w), resets(w.resetAt, now, relative)).join("，"), more]
+        ? [lines(windowTitle(p, w), resets(w.resetAt, now)).join("，"), more]
         : lines(
             windowTitle(p, w),
-            current(p, now) ? resets(w.resetAt, now, relative) : health(p, now),
+            current(p, now) ? resets(w.resetAt, now) : health(p, now),
           ),
   };
 }
 
-export function aboutAll(models: Channel[], now: number, relative = false): Statement {
+export function aboutAll(models: Channel[], now: number): Statement {
   const known = models.filter((p) => p.primary).sort((a, b) => left(a) - left(b));
   if (!known.length) return { what: "还没有读数", notes: [] };
   const out = known.filter((p) => left(p) <= 0);
@@ -116,7 +113,7 @@ export function aboutAll(models: Channel[], now: number, relative = false): Stat
         : `${list.length} 个模型暂时用不了`;
     return (
       list.length > 0 &&
-      `${list[0].displayName} ${full ? pause(list[0], stopped(list[0])!, now, relative) : "暂时用不了"}`
+      `${list[0].displayName} ${full ? pause(list[0], stopped(list[0])!, now) : "暂时用不了"}`
     );
   };
   /** One of them in full, or both in short. */
@@ -135,7 +132,7 @@ export function aboutAll(models: Channel[], now: number, relative = false): Stat
     const first = next.length === list.length ? " 最早，" : " ";
     return (
       next.length > 0 &&
-      `${next[0].p.displayName}${first}${resets(next[0].at, now, relative, "恢复")}`
+      `${next[0].p.displayName}${first}${resets(next[0].at, now, "恢复")}`
     );
   };
 
@@ -153,7 +150,7 @@ export function aboutAll(models: Channel[], now: number, relative = false): Stat
         who: out[0].displayName,
         what: "用完了",
         notes: lines(
-          resets(awaited(out[0])!.resetAt, now, relative, "恢复"),
+          resets(awaited(out[0])!.resetAt, now, "恢复"),
           together(rest, others),
         ),
       };
@@ -164,7 +161,7 @@ export function aboutAll(models: Channel[], now: number, relative = false): Stat
   }
   if (low.length === 1 || (!low.length && fine.length === 1)) {
     const one = low[0] ?? fine[0];
-    const { who, what, notes } = aboutOne(one, now, relative);
+    const { who, what, notes } = aboutOne(one, now);
     const others = besides(one);
     return {
       who,
@@ -183,7 +180,7 @@ export function aboutAll(models: Channel[], now: number, relative = false): Stat
       who: one.displayName,
       what: "暂时用不了",
       notes: lines(
-        pause(one, stopped(one)!, now, relative),
+        pause(one, stopped(one)!, now),
         unsure(one) || `${windowTitle(one, one.primary!)}还剩 ${percent(left(one))}%`,
       ),
     };
@@ -191,12 +188,12 @@ export function aboutAll(models: Channel[], now: number, relative = false): Stat
   // The lowest of those the sentence is about.
   const lowest = low[0] ?? fine[0] ?? known[0];
   const least = `${lowest.displayName} 最少，还剩 ${percent(left(lowest))}%`;
-  const time = resets(lowest.primary!.resetAt, now, relative);
+  const time = resets(lowest.primary!.resetAt, now);
   if (low.length)
     return { what: `${low.length} 个模型快用完了`, notes: lines(least, besides() || time) };
   if (!fine.length)
     return models.length === 1
-      ? aboutOne(models[0], now, relative)
+      ? aboutOne(models[0], now)
       : { what: "没有最新读数", notes: known.length > 1 ? [`上次读到 ${least}`] : lines(missing) };
   return {
     what: `${fine.length} 个模型${missing ? "" : "都"}能用`,

@@ -229,6 +229,10 @@ main.overview:has(> .warning + .models) {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* When it returns is no alarm, only how things stand is. */
+.phrase > span + span {
+  color: var(--muted);
+}
 .phrase[data-level="less"] {
   color: var(--warning);
 }
@@ -487,6 +491,13 @@ main.overview:has(> .warning + .models) {
     --rest: calc(176px + 80.5px * var(--lines));
   }
 }
+/* As narrow as the list is here, a phrase still has to fit beside the number. */
+@media (min-width: 1001px) and (max-width: 1266px) {
+  .roster {
+    --size: min(40px, var(--pitch) * 0.88);
+    --small: max(12px, min(12.5px, var(--pitch) * 0.3));
+  }
+}
 @media (max-width: 1180px) {
   .models {
     --tall: calc((100vw - 358px) * 0.517);
@@ -523,7 +534,7 @@ main.overview:has(> .warning + .models) {
     grid-column: span 2;
   }
 }
-@media (max-width: 800px) {
+@media (max-width: 900px) {
   .roster {
     grid-template-columns: repeat(2, auto minmax(0, 1fr));
   }
@@ -582,6 +593,12 @@ main.overview:has(> .warning + .models) {
   }
   .supplies {
     grid-template-columns: 100%;
+  }
+}
+@media (max-width: 340px) {
+  .roster {
+    column-gap: 12px;
+    padding-left: 6px;
   }
 }
 @media print {

@@ -1,17 +1,16 @@
 import {
   amount,
   health,
-  joined,
   percent,
   reach,
   remaining,
-  resetTime,
+  returns,
   scoped,
   unit,
   type Channel,
 } from "./quota";
 import { levelOf, type Level } from "./tone";
-import { foretell, outlookOf, type Point } from "./trend";
+import { fallsShort, foretell, outlookOf, type Point } from "./trend";
 import type { LatestSnapshot as Window } from "./types";
 import { awaited, lesser, naming, stopped } from "./windows";
 
@@ -19,11 +18,6 @@ import { awaited, lesser, naming, stopped } from "./windows";
     there is no room for all of it, `of` is the limit that all of it is about. */
 export type Phrase = { text: string; more?: string; level?: Level; of?: Window };
 
-const until = (iso: string | null, now: number, relative: boolean, word: string) => {
-  const time = resetTime(iso, now, relative);
-  if (!time) return;
-  return time === "等待确认" ? `${word}时间待确认` : joined(time, word);
-};
 const isBalance = (w: Window) => w.windowKind === "balance";
 const gone = (w: Window) => (isBalance(w) ? remaining(w) : w.remainingPct) <= 0;
 /** Of what cannot be used in any case, because a limit that reaches further is used up,
@@ -50,23 +44,30 @@ function calling(p: Channel) {
 
 const left = (x: Window, call: (w: Window) => string) => `${call(x)}剩 ${percent(x.remainingPct)}%`;
 
-export function phrase(p: Channel, points: Point[], now: number, relative = false): Phrase {
+export function phrase(p: Channel, points: Point[], now: number): Phrase {
   const w = p.primary;
   const state = health(p, now);
   if (!w || state) return { text: state ?? "暂无数据", level: "less" };
   if (w.remainingPct <= 0)
-    return { text: until((awaited(p) ?? w).resetAt, now, relative, "恢复") ?? "已用完", of: w };
+    return { text: returns((awaited(p) ?? w).resetAt, now, "恢复") ?? "已用完", of: w };
   const call = calling(p);
-  const spent = (x: Window, name: string): Phrase => {
-    const back = until(x.resetAt, now, relative, "恢复")?.replace("今天 ", "");
-    return { text: `${name}用完`, more: back && `，${back}`, level: "low", of: x };
+  const then = (x: Window, word?: string) => {
+    const back = returns(x.resetAt, now, word);
+    return back ? `，${back}` : undefined;
   };
+  const spent = (x: Window, name: string): Phrase => ({
+    text: `${name}用完`,
+    more: then(x, "恢复"),
+    level: "low",
+    of: x,
+  });
   // What keeps it from being used, though there is room in the main limit.
   const held = stopped(p);
   if (held) return spent(held, naming(held).period);
   const ahead = outlookOf(p, points, now);
-  const soon = ahead?.short && foretell(ahead, w, now, relative);
-  if (soon) return { text: soon.replace(/^照这速度 ?/, "预计 "), level: "less" };
+  const soon = fallsShort(ahead, w, now) && foretell(ahead, w, now);
+  // Next to each other the two show by how much it falls short.
+  if (soon) return { text: soon.replace("照这速度", ""), more: then(w), level: "less" };
   // Some of its models have to wait, or will have to before long. That there is little left
   // of a few hours is nothing to act on.
   const [low] = others(p)
@@ -74,8 +75,9 @@ export function phrase(p: Channel, points: Point[], now: number, relative = fals
     .filter((x) => gone(x) || (x.windowKind !== "session" && levelOf(x.remainingPct) !== "fine"))
     .sort((a, b) => a.remainingPct - b.remainingPct);
   if (low && gone(low)) return spent(low, call(low));
-  if (low) return { text: left(low, call), level: levelOf(low.remainingPct), of: low };
-  return { text: until(w.resetAt, now, relative, "重置") ?? call(w), of: w };
+  if (low)
+    return { text: left(low, call), more: then(low), level: levelOf(low.remainingPct), of: low };
+  return { text: returns(w.resetAt, now) ?? call(w), of: w };
 }
 
 /** What there is of the limits beside the main one, and beside one that is spoken of already. */
@@ -92,12 +94,13 @@ export function beside(p: Channel, said?: Window): string {
 }
 
 /** All of it, as it is read out: which limit the number is for, the phrase, and the others. */
-export function aloud(p: Channel, points: Point[], now: number, relative = false): string {
-  const { text, more = "", of } = phrase(p, points, now, relative);
+export function aloud(p: Channel, points: Point[], now: number): string {
+  const { text, more = "", of } = phrase(p, points, now);
   const w = p.primary;
   if (!w || health(p, now)) return text;
   const name = calling(p)(w);
-  const time = of === w ? text : until(w.resetAt, now, relative, "重置");
-  const main = !time || time === name ? name : `${name} ${time}`;
-  return [main, of !== w && text + more, beside(p, of)].filter(Boolean).join("，");
+  const time = of === w ? text : returns(w.resetAt, now);
+  const main = !time || time === name ? name : `${name}额度 ${time}`;
+  // That it runs out early is about the main limit, whose reset has been said.
+  return [main, of !== w && (of ? text + more : text), beside(p, of)].filter(Boolean).join("，");
 }

@@ -7,16 +7,15 @@ import {
   type Channel,
   detailsTime,
   health,
-  joined,
-  label,
+  moment,
   percent,
   planText,
   remaining,
-  resetTime,
+  returns,
   unit,
 } from "@/lib/quota";
 import { query } from "@/lib/client";
-import { isSpent } from "@/lib/runway";
+import { isSpent, refill } from "@/lib/runway";
 import { share as part } from "@/lib/shape";
 import { windowTitle } from "@/lib/statement";
 import { css, levelOf, toneOf } from "@/lib/tone";
@@ -52,9 +51,8 @@ export function Detail({
   const level = share === undefined ? 0 : (past?.value ?? share);
   const spent = (w: LatestSnapshot, value = remaining(w)) =>
     w === p.primary && w.windowKind === "balance" && isSpent(p, value, month);
-  const reset = selected && resetTime(selected.resetAt, now);
-  const about =
-    past?.time ?? (reset ? (reset === "等待确认" ? reset : joined(reset, "重置")) : null);
+  const about = past?.time ?? (selected && returns(selected.resetAt, now));
+  const reset = Date.parse(selected?.resetAt ?? "");
   // One percentage or balance is all there above the curve already.
   const single =
     p.windows.length === 1 && (selected?.windowKind === "balance" || selected?.unit === "percent");
@@ -117,6 +115,9 @@ export function Detail({
               {windowTitle(p, selected!)}
               {about && "，" + about}
             </span>
+            {single && !past && reset > now && (
+              <span className="when">{moment(new Date(reset), now)}</span>
+            )}
           </div>
         </div>
       ) : (
@@ -130,6 +131,7 @@ export function Detail({
             <p>
               {windowTitle(p, selected)}
               {about && "，" + about}
+              {!past && reset > now && `（${moment(new Date(reset), now)}）`}
             </p>
           </div>
         )
@@ -142,7 +144,7 @@ export function Detail({
           </div>
           <div className="window-list">
             {p.windows.map((w) => {
-              const time = resetTime(w.resetAt, now);
+              const time = returns(w.resetAt, now, "重置", true);
               const ratio = w.windowKind !== "balance";
               return (
                 <button
@@ -163,7 +165,7 @@ export function Detail({
                       </small>
                     )}
                     {time ? (
-                      <small>{time === "等待确认" ? time : joined(time, "重置")}</small>
+                      <small>{time}</small>
                     ) : (
                       ratio && <small>未提供重置时间</small>
                     )}
@@ -210,6 +212,7 @@ export function Detail({
               w={selected}
               now={now}
               month={selected === p.primary ? month : undefined}
+              refill={selected === p.primary ? refill(p, now).at : undefined}
               spent={spent(selected)}
               stale={health(p, now) !== null}
               recall={setPast}

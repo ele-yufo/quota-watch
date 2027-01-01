@@ -215,6 +215,13 @@
   color: var(--muted);
   pointer-events: none;
 }
+/* Below the feet of the arc, where no list follows that has it: the moment itself. */
+.reading .when {
+  position: absolute;
+  inset: 100% 0 auto;
+  margin-top: 2px;
+  font-size: 13px;
+}
 .reading :is(.figure, .number) {
   font-size: 78px;
   font-weight: 330;

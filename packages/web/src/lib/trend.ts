@@ -1,4 +1,4 @@
-import { calendar, health, joined, percent, resetTime, type Channel } from "./quota";
+import { calendar, health, moment, percent, wait, type Channel } from "./quota";
 import type { LatestSnapshot, Pace, Trends } from "./types";
 
 export type Point = [time: number, value: number];
@@ -138,23 +138,47 @@ export function roughly(days: number) {
   if (days < 59.5) return `约 ${Math.round(days / 7)} 周`;
   return days <= 90 ? `约 ${Math.round(days / 30)} 个月` : " 3 个月以上";
 }
-/** The same in a few words; `short` ones are a warning. */
-export function foretell(o: Outlook, w: LatestSnapshot, now: number, relative = false) {
+/** How long it lasts, as exactly as anybody can tell: not the minute hours ahead, nor the
+    hour days ahead. A reset that is less than `slack` later comes in time. */
+export function lasting(empty: number, now: number) {
+  const span = empty - now;
+  if (span > 2 * day) return { words: `约 ${wait(empty, now)}`, slack: day };
+  // Never as long in words as a reset two days ahead.
+  if (span > day) return { words: span < 1.5 * day ? "约 1 天" : "不到 2 天", slack: day / 2 };
+  if (span > hour)
+    return { words: `约 ${wait(now + Math.round(span / hour) * hour, now)}`, slack: hour };
+  return { words: `约 ${wait(empty, now)}`, slack: hour / 12 };
+}
+/** It runs out before the reset, by more than can be told. */
+export const fallsShort = (o: Outlook, w: LatestSnapshot, now: number) =>
+  !!o?.short &&
+  !isSum(w) &&
+  !(Date.parse(w.resetAt ?? "") - o.empty < lasting(o.empty, now).slack);
+/** The same in a few words. A balance may be filled up again on the day of `refill`. */
+export function foretell(
+  o: Outlook,
+  w: LatestSnapshot,
+  now: number,
+  full = false,
+  refill = Infinity,
+) {
   if (!o) return null;
-  if (isSum(w)) return `照这速度还能用${roughly((o.empty - now) / day)}`;
+  const span = o.empty - now;
+  if (isSum(w)) {
+    if (refill === Infinity) return `照这速度还能用${roughly(span / day)}`;
+    const { words, slack } = lasting(o.empty, now);
+    return refill - o.empty < slack ? "照这速度够用到重置" : `照这速度还能用${words}`;
+  }
   if (w.remainingPct <= 0) return null;
   if (!o.short) return `照这速度，重置时还剩约 ${percent(o.left)}%`;
-  // Nobody can tell the minute hours ahead, nor the hour days ahead.
-  const wait = o.empty - now;
-  const unit = wait > 2 * day ? day : wait > hour ? hour : 0;
-  const rough = new Date(o.empty);
-  if (unit && relative) rough.setTime(now + Math.round(wait / unit) * unit);
-  else if (unit) rough.setMinutes(Math.floor(rough.getMinutes() / 10) * 10, 0, 0);
-  const when =
-    unit === day && !relative
-      ? calendar(new Date(o.empty))
-      : resetTime(rough.toISOString(), now, relative)!;
-  return `照这速度${/^\d/.test(when) ? " " : ""}${joined(when, "用完")}`;
+  if (!fallsShort(o, w, now)) return "照这速度刚够用到重置";
+  const words = `照这速度还能用${lasting(o.empty, now).words}`;
+  // Between one day and two the count and the date would not agree.
+  if (!full || (span > day && span <= 2 * day)) return words;
+  const date = new Date(o.empty);
+  if (span > hour) date.setMinutes(Math.floor(date.getMinutes() / 10) * 10, 0, 0);
+  const then = span > day ? calendar(date) : moment(date, now);
+  return `${words}，到${/^\d/.test(then) ? " " : ""}${then}`;
 }
 /** Nothing is foretold from readings that are out of date. */
 export const outlookOf = (p: Channel, points: Point[], now: number, month?: Pace) =>

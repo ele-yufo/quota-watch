@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { present } from "../src/lib/quota";
+import { present, returns } from "../src/lib/quota";
 import type { LatestSnapshot, QuotaApiProvider } from "../src/lib/types";
 import { curve, cycles, foretell, outlook, outlookOf, recent, type Point } from "../src/lib/trend";
 
@@ -48,32 +48,61 @@ it("goes by the pace since the last reset", () => {
   const o = outlook(points, now, limit(at(now + 5 * day), "week"))!;
   expect(o.short).toBe(true);
   expect((o.empty - now) / day).toBeCloseTo(3, 5);
-  expect(foretell(o, week(60, now + 5 * day), now)).toBe("照这速度 1月3日用完");
+  expect(foretell(o, week(60, now + 5 * day), now)).toBe("照这速度还能用约 3 天");
   const soon = outlook(points, now, limit(at(now + day), "week"))!;
   expect(soon.short).toBe(false);
   expect(soon.left).toBeCloseTo(40, 5);
   expect(foretell(soon, week(60, now + day), now)).toBe("照这速度，重置时还剩约 40%");
 });
-it("says when today or tomorrow, and counts down on request", () => {
+it("says how long until then, and when that is where there is room for it", () => {
   const points: Point[] = [
     [now - day, 100],
     [now - hour, 50],
   ];
   const o = outlook(points, now, limit(at(now + 5 * day), "week"));
-  expect(foretell(o, week(50, null), now)).toBe("照这速度明天 10:00 用完");
-  expect(foretell(o, week(50, null), now, true)).toBe("照这速度 1 天后用完");
+  expect(foretell(o, week(50, null), now)).toBe("照这速度还能用约 1 天");
+  expect(foretell(o, week(50, null), now, true)).toBe("照这速度还能用约 1 天，到明天 10:00");
   expect(foretell(o, week(0, null), now)).toBe(null);
+});
+it("warns by how much it falls short, and never reads as late as the reset", () => {
+  const say = (empty: number, reset: number, at = now) =>
+    foretell({ empty: at + empty, short: empty < reset, left: 0 }, week(20, at + reset), at)!;
+  const enough = "照这速度刚够用到重置";
+  expect(say(37 * hour, 42 * hour)).toBe(enough);
+  expect(say(1.8 * hour, 1.9 * hour)).toBe(enough);
+  expect(say(2.9 * day, 3.1 * day)).toBe(enough);
+  // Most of a day without anything is no trifle, whatever the calendar says.
+  expect(say(37 * hour, 62 * hour)).toBe("照这速度还能用不到 2 天");
+  expect(say(30 * hour, 42 * hour)).toBe("照这速度还能用约 1 天");
+  const length = (words: string) => {
+    const [, d = 0, h = 0, m = 0] = /(?:(\d+) 天)?(?: ?(\d+) 小时)?(?: ?(\d+) 分)?/.exec(words)!;
+    return +d * 24 + +h + +m / 60;
+  };
+  for (const start of [0.2, 9, 14, 23.6])
+    for (let empty = 0.2; empty < 90; empty += 0.7)
+      for (let more = 0.05; more < 40; more += 0.9) {
+        const at = new Date(2027, 0, 1).getTime() + start * hour;
+        const said = say(empty * hour, (empty + more) * hour, at);
+        const until = returns(new Date(at + (empty + more) * hour).toISOString(), at)!;
+        if (said === enough) expect(more).toBeLessThan(empty > 48 ? 24 : empty > 24 ? 12 : 1);
+        else {
+          const mine = length(said.replace(/^照这速度还能用(约|不到) /, ""));
+          expect(mine, `${said}, ${until}`).toBeLessThanOrEqual(length(until));
+          if (!said.includes("不到")) expect(mine, `${said}, ${until}`).toBeLessThan(length(until));
+        }
+      }
 });
 it("is only as exact as a pace allows", () => {
   const minute = 60_000;
   const o = (wait: number) => ({ empty: now + wait, short: true, left: 0 });
-  const say = (wait: number, relative: boolean) =>
-    foretell(o(wait), week(50, null), now, relative)!.replace("照这速度", "").trim();
-  expect(say(19 * hour - minute, true)).toBe("19 小时后用完");
-  expect(say(2.6 * day, true)).toBe("3 天后用完");
-  expect(say(25 * minute, true)).toBe("25 分钟后用完");
-  expect(say(2 * hour + 17 * minute, false)).toBe("今天 12:10 用完");
-  expect(say(25 * minute, false)).toBe("今天 10:25 用完");
+  const say = (wait: number) =>
+    foretell(o(wait), week(50, null), now, true)!.replace("照这速度还能用", "");
+  expect(say(19 * hour - minute)).toBe("约 19 小时，到明天 04:50");
+  expect(say(2.6 * day)).toBe("约 3 天，到 1月3日");
+  expect(say(2 * hour + 17 * minute)).toBe("约 2 小时，到 12:10");
+  expect(say(1.4 * day)).toBe("约 1 天");
+  expect(say(1.9 * day)).toBe("不到 2 天");
+  expect(say(25 * minute)).toBe("约 25 分钟，到 10:25");
 });
 it("keeps quiet without enough to go by, a reset ahead or any use", () => {
   const fresh: Point[] = [

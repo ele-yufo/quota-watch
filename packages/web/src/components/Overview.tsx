@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
-import { AlertCircle, RefreshCw, Timer } from "lucide-react";
+import { AlertCircle, RefreshCw } from "lucide-react";
 import { Arcs } from "@/components/Arcs";
 import { Blank, Shell } from "@/components/Chrome";
 import { Detail } from "@/components/Detail";
@@ -12,7 +12,7 @@ import { runway } from "@/lib/runway";
 import { share, tables } from "@/lib/shape";
 import { aboutAll, aboutOne, aloud } from "@/lib/statement";
 import { css, toneOf } from "@/lib/tone";
-import { foretell, outlookOf, recent } from "@/lib/trend";
+import { fallsShort, foretell, outlookOf, recent } from "@/lib/trend";
 import type { Pace } from "@/lib/types";
 import { useOverview, useTrends } from "@/lib/use-overview";
 import { useNarrow } from "@/lib/use-narrow";
@@ -23,13 +23,12 @@ function Entry({
   p,
   now,
   select,
-  relative,
   points,
   month,
   hover,
   waiting,
 }: ItemProps & { month?: Pace; waiting: boolean }) {
-  const run = runway(p, points, now, relative, month);
+  const run = runway(p, points, now, month);
   if (!run.text && !waiting) run.text = "暂时估不出";
   return (
     <button
@@ -67,7 +66,6 @@ export function Overview({ section }: { section?: string }) {
     document.addEventListener("pointerup", elsewhere);
     return () => document.removeEventListener("pointerup", elsewhere);
   }, [over]);
-  const [relative, setRelative] = useState(false);
   // As many empty grooves as there were services last time.
   const [before, setBefore] = useState(usual);
   useLayoutEffect(() => {
@@ -96,9 +94,6 @@ export function Overview({ section }: { section?: string }) {
     const target = section === "diffusion" ? "media" : section;
     if (target === "media" || target === "gpu")
       document.getElementById(target)?.scrollIntoView({ block: "nearest" });
-    try {
-      setRelative(localStorage.getItem("qw.relative") === "true");
-    } catch {}
   }, [ready, section]);
   // An arc needs a share of something. Prepaid model accounts have no upper
   // limit, so they are listed with the other balances.
@@ -123,7 +118,6 @@ export function Overview({ section }: { section?: string }) {
     points: recent(trends[p.providerId], p),
     hover: setOver,
     now: Math.max(now, data!.readAt),
-    relative,
     select: () => setSelected(p.providerId),
   });
   // Closing the detail returns to what had the focus: from an arc, its row.
@@ -134,15 +128,15 @@ export function Overview({ section }: { section?: string }) {
     setSelected(id);
   };
   const at = Math.max(now, data?.readAt ?? 0);
-  const all = aboutAll(models, at, relative);
+  const all = aboutAll(models, at);
   const pointed = models.find((p) => p.providerId === over);
   const about = (p: Channel) => {
     const { month } = trends[p.providerId] ?? {};
     const ahead = outlookOf(p, recent(trends[p.providerId], p), at, month);
-    const told = p.primary ? foretell(ahead, p.primary, at, relative) : null;
+    const told = p.primary ? foretell(ahead, p.primary, at) : null;
     // That it runs out too early its row says already, but on a phone that is further down.
-    const first = phone && !!ahead?.short;
-    return aboutOne(p, at, relative, told, first ? "" : beside(p, stopped(p)));
+    const first = phone && !!p.primary && fallsShort(ahead, p.primary, at);
+    return aboutOne(p, at, told, first ? "" : beside(p, stopped(p)));
   };
   const said = pointed ? about(pointed) : all;
   const lit = data?.channels.find((p) => p.providerId === over);
@@ -155,23 +149,6 @@ export function Overview({ section }: { section?: string }) {
         low: isLow(p),
         left: p.primary?.remainingPct,
       }));
-  const clock = !!data?.channels.length && (
-    <button
-      type="button"
-      className="icon-btn"
-      aria-label="倒计时"
-      aria-pressed={relative}
-      title={relative ? "改为显示重置时间" : "改为显示倒计时"}
-      onClick={() => {
-        setRelative(!relative);
-        try {
-          localStorage.setItem("qw.relative", String(!relative));
-        } catch {}
-      }}
-    >
-      <Timer />
-    </button>
-  );
   return (
     <Shell
       page="overview"
@@ -179,7 +156,6 @@ export function Overview({ section }: { section?: string }) {
       busy={polling}
       readAt={data?.readAt}
       offline={notice !== null}
-      tools={clock}
       tone={lit && css(toneOf(lit.providerType, isLow(lit) && lit === pointed))}
     >
       <h1 className="sr-only">{data && total ? aloud(all) : "剩余额度"}</h1>
@@ -231,7 +207,12 @@ export function Overview({ section }: { section?: string }) {
             {/* Keeps the arcs where they are while another sentence stands there. */}
             {phone && pointed && <Statement said={all} hold />}
             {data && (
-              <Statement said={said} arcs={phone ? undefined : rings.length} key={aloud(said)} />
+              <Statement
+                said={said}
+                arcs={phone ? undefined : rings.length}
+                // The same sentence some minutes later does not appear anew.
+                key={`${over} ${said.who} ${said.what.replace(/\d+/g, "")}`}
+              />
             )}
           </div>
           {loading ? (

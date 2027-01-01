@@ -6,7 +6,7 @@ import {
   percent,
   planText,
   present,
-  resetTime,
+  returns,
   unit,
   label,
 } from "../src/lib/quota";
@@ -152,10 +152,10 @@ describe("dashboard readings", () => {
     expect(amount({ ...balance(2132.69), unit: "cu" })).toBe("2,132.69");
   });
   it("does not infer recovery from time alone", () => {
-    expect(resetTime(stamp, now + 1000)).toBe("等待确认");
-    expect(resetTime("broken", now)).toBeNull();
-    expect(resetTime(null, now)).toBeNull();
-    expect(resetTime(stamp, now - 60000, true)).toBe("1 分钟后");
+    expect(returns(stamp, now + 1000)).toBe("重置时间待确认");
+    expect(returns("broken", now)).toBeNull();
+    expect(returns(null, now)).toBeNull();
+    expect(returns(stamp, now - 60000)).toBe("1 分钟后重置");
   });
   it("distinguishes absence, old readings, expired credentials, errors and throttling", () => {
     const p = present(provider("codex", []));

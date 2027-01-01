@@ -29,13 +29,22 @@ export function Say({ said }: { said: Statement }) {
 
 /** A line under it. Shares of the use have no level. */
 export function Note({ text, plain }: { text: string; plain?: boolean }) {
-  return stress(text).map(({ text, level }, i) =>
-    level ? (
-      <b key={i} className="left" data-level={plain ? undefined : level}>
-        {text}
-      </b>
+  return text.split(/(（[^）]*\d:\d\d）)/).map((part, k) =>
+    k % 2 ? (
+      // The first to go where there is no room: see Statement.
+      <span key={k} className="moment">
+        {part}
+      </span>
     ) : (
-      text
+      stress(part).map(({ text, level }, i) =>
+        level ? (
+          <b key={i} className="left" data-level={plain ? undefined : level}>
+            {text}
+          </b>
+        ) : (
+          text
+        ),
+      )
     ),
   );
 }

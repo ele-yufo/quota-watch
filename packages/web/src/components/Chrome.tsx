@@ -110,7 +110,6 @@ export function Shell({
   busy,
   readAt,
   offline,
-  tools,
   wide = false,
   tone,
 }: {
@@ -120,8 +119,6 @@ export function Shell({
   busy?: boolean;
   readAt?: number;
   offline?: boolean;
-  /** What only this page can do. */
-  tools?: ReactNode;
   /** The page has parts that run from edge to edge and frames the rest itself. */
   wide?: boolean;
   /** Colour of the light over the page. */
@@ -179,7 +176,6 @@ export function Shell({
                 读取于 {clock(new Date(readAt), true)}
               </span>
             ) : null}
-            {tools}
             {refresh && (
               <button
                 type="button"

@@ -1,12 +1,13 @@
 import { expect, it } from "vitest";
 import { present } from "../src/lib/quota";
-import { runway } from "../src/lib/runway";
-import { lasts, outlook, paceOf, roughly, type Point } from "../src/lib/trend";
+import { refill, runway } from "../src/lib/runway";
+import { foretell, lasts, outlook, paceOf, roughly, type Point } from "../src/lib/trend";
 import type { LatestSnapshot, QuotaApiProvider } from "../src/lib/types";
 
 const hour = 3_600_000;
 const day = 24 * hour;
-const now = Date.parse("2026-12-31T04:00:00Z");
+// Days are counted by the calendar of the reader, so the time is theirs as well.
+const now = new Date(2026, 11, 31, 12).getTime();
 const at = (t: number) => new Date(t).toISOString();
 const sum = (left: number): LatestSnapshot => ({
   windowName: "balance (credits)",
@@ -64,12 +65,32 @@ it("shows the gap until something is granted again", () => {
   const reset = at(now + 14 * day);
   const p = account([sum(3000), grant(3000, 100000, reset)]);
   const run = runway(p, steady(3000, 1000), now);
-  expect(run).toMatchObject({ text: "还能用约 3 天", back: { from: 0.5, text: "1月14日重置" } });
-  expect(runway(p, steady(3000, 1000), now, true).back?.text).toBe("14 天后重置");
+  expect(run).toMatchObject({ text: "还能用约 3 天", back: { from: 0.5, text: "14 天后重置" } });
   // More than enough until then.
   const enough = runway(account([sum(3000), grant(3000, 100000, reset)]), steady(3000, 100), now);
-  expect(enough).toMatchObject({ reach: 1, level: "fine", text: "够用到 1月14日重置" });
+  expect(enough).toMatchObject({ reach: 1, level: "fine", text: "够用，14 天后重置" });
   expect(enough.back).toBeUndefined();
+});
+it("counts days on both sides of a refill, and sees no gap smaller than one", () => {
+  const lasts = (days: number, refill: number) =>
+    runway(account([sum(1000 * days), grant(1000 * days, 1e6, at(now + refill * day))]), steady(1000 * days, 1000), now);
+  expect(lasts(18.6, 22)).toMatchObject({ text: "还能用约 19 天", back: { text: "22 天后重置" } });
+  expect(lasts(18.6, 19.1)).toMatchObject({ reach: 1, text: "够用，19 天后重置" });
+  expect(lasts(8.7, 8.9).text).toBe("够用，9 天后重置");
+  expect(lasts(1.5, 2.6)).toMatchObject({ text: "还能用不到 2 天", level: "low" });
+  expect(lasts(0.5, 0.7)).toMatchObject({ text: "还能用约 12 小时", back: { text: "17 小时后重置" } });
+});
+it("says the same of a balance with a refill on its bar and in its detail", () => {
+  for (const days of [0.3, 0.9, 1.2, 1.7, 2.08, 2.5, 8.6, 17.3])
+    for (const more of [0.02, 0.2, 0.6, 0.91, 1.3, 3]) {
+      const w = sum(1000 * days);
+      const p = account([w, grant(1000 * days, 1e6, at(now + (days + more) * day))]);
+      const points = steady(1000 * days, 1000);
+      const bar = runway(p, points, now).text;
+      const detail = foretell(outlook(points, now, w), w, now, true, refill(p, now).at)!;
+      if (bar.startsWith("够用")) expect(detail).toBe("照这速度够用到重置");
+      else expect(detail).toBe(`照这速度${bar}`);
+    }
 });
 it("calls crumbs what they are, by what there has been in a month", () => {
   const p = account([sum(3), grant(3, 92000, at(now + 17 * day))]);
@@ -78,12 +99,12 @@ it("calls crumbs what they are, by what there has been in a month", () => {
     [now, 3],
   ];
   const month = { spent: 150000, days: 22, high: 159000 };
-  expect(runway(p, flat, now, false, month)).toMatchObject({
+  expect(runway(p, flat, now, month)).toMatchObject({
     reach: 0,
     text: "几乎用完",
     level: "low",
     spent: true,
-    back: { text: "1月17日重置" },
+    back: { text: "17 天后重置" },
   });
   expect(runway(account([sum(0)]), [[now, 0]], now)).toMatchObject({ text: "用完了", spent: true });
 });
@@ -167,7 +188,7 @@ it("waits for a day of readings after a reset, as the detail does", () => {
   const fresh = runway(account([grant(97, 100, at(now + 30 * day - 5 * hour))]), points, now);
   expect(fresh).toMatchObject({ reach: 0, text: "用满一天后估算", level: "fine" });
   const past = runway(account([grant(97, 100, at(now - hour))]), points, now);
-  expect(past).toMatchObject({ text: "暂时估不出", back: { text: "重置时间等待确认" } });
+  expect(past).toMatchObject({ text: "暂时估不出", back: { text: "重置时间待确认" } });
 });
 it("does not call a handful of credits enough because nobody touches them", () => {
   const idle = (left: number): Point[] => [
@@ -175,18 +196,18 @@ it("does not call a handful of credits enough because nobody touches them", () =
     [now, left],
   ];
   const month = { spent: 0, days: 30, high: 2 };
-  expect(runway(account([sum(2)]), idle(2), now, false, month)).toMatchObject({
+  expect(runway(account([sum(2)]), idle(2), now, month)).toMatchObject({
     reach: 0,
     text: "几乎用完",
   });
   const money = { ...sum(2), unit: "usd" };
-  expect(runway(account([money]), idle(2), now, false, month)).toMatchObject({ reach: 1 });
+  expect(runway(account([money]), idle(2), now, month)).toMatchObject({ reach: 1 });
 });
 it("waits for a reset that has come but was not read yet", () => {
   const p = account([sum(0), grant(0, 1000, at(now - hour / 60))]);
   expect(runway(p, [[now, 0]], now)).toMatchObject({
     text: "用完了",
-    back: { from: 1, text: "重置时间等待确认" },
+    back: { from: 1, text: "重置时间待确认" },
   });
 });
 it("counts days, weeks and months as roughly as they can be known", () => {

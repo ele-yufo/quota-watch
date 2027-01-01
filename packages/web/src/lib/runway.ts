@@ -1,6 +1,6 @@
-import { calendar, health, joined, remaining, resetTime, type Channel } from "./quota";
+import { health, remaining, returns, type Channel } from "./quota";
 import type { Level } from "./tone";
-import { isBare, isSum, lasts, outlook, roughly, type Point } from "./trend";
+import { isBare, isSum, lasting, lasts, outlook, roughly, type Point } from "./trend";
 import type { Pace } from "./types";
 
 const day = 86_400_000;
@@ -28,25 +28,14 @@ export const isSpent = (p: Channel, left: number, month?: Pace, points: Point[] 
   (p.primary?.unit === "credits" && p.primary.windowKind === "balance" && left < 5);
 
 /** The next date on which something is granted again. */
-function refill(p: Channel, now: number) {
+export function refill(p: Channel, now: number) {
   const times = p.windows.map((w) => Date.parse(w.resetAt ?? "")).filter(Number.isFinite);
   const next = times.filter((t) => t > now);
   return { at: next.length ? Math.min(...next) : Infinity, due: times.length > next.length };
 }
-function again(at: number, now: number, relative: boolean) {
-  const days = (at - now) / day;
-  if (days < 1) return joined(resetTime(new Date(at).toISOString(), now, relative)!, "重置");
-  return relative ? `${Math.round(days)} 天后重置` : calendar(new Date(at)) + "重置";
-}
 
 /** Credits, compute units and money have no common size, but all of them last some time. */
-export function runway(
-  p: Channel,
-  points: Point[],
-  now: number,
-  relative = false,
-  month?: Pace,
-): Runway {
+export function runway(p: Channel, points: Point[], now: number, month?: Pace): Runway {
   const issue = health(p, now);
   const none = {
     reach: 0,
@@ -60,7 +49,7 @@ export function runway(
   const { at, due } = refill(p, now);
   const back = {
     from: Math.min(1, (at - now) / day / horizon),
-    text: at < Infinity ? again(at, now, relative) : due ? "重置时间等待确认" : "",
+    text: at < Infinity ? returns(new Date(at).toISOString(), now)! : due ? "重置时间待确认" : "",
   };
   if (isSpent(p, left, month, points))
     return {
@@ -84,13 +73,15 @@ export function runway(
       back: back.text ? back : undefined,
     };
   const until = now + days * day;
-  // Whatever is left on the day of a refill, there is more after it.
-  if (at <= until && at < Infinity)
-    return { ...none, reach: 1, text: issue ?? `够用到 ${back.text}` };
+  const told = at < Infinity && days < Infinity ? lasting(until, now) : null;
+  // Whatever is left on the day of a refill, there is more after it. Less than can be told
+  // apart is no gap either.
+  if (at < Infinity && at - until < (told?.slack ?? 0))
+    return { ...none, reach: 1, text: issue ?? `够用，${back.text}` };
   return {
     ...none,
     reach: Math.min(1, days / horizon),
-    text: issue ?? (days === Infinity ? "最近没用过" : `还能用${roughly(days)}`),
+    text: issue ?? (days === Infinity ? "最近没用过" : `还能用${told?.words ?? roughly(days)}`),
     level: issue ? "less" : days < 2 ? "low" : days < 7 ? "less" : "fine",
     back: back.text ? back : undefined,
   };

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { planText, present, resetTime } from "../src/lib/quota";
+import { planText, present, returns, wait } from "../src/lib/quota";
 import type { LatestSnapshot as W, QuotaApiProvider } from "../src/lib/types";
 import { lesser, naming, stopped } from "../src/lib/windows";
 
@@ -94,13 +94,35 @@ describe("what stands beside the name", () => {
     expect(planText(service("grok", [week], null, "Grok"))).toBeUndefined();
   });
   it("counts down in few enough words for its place", () => {
-    const at = (minutes: number) => resetTime(new Date(minutes * 60_000).toISOString(), 0, true);
-    expect([41, 60, 281, 1500].map(at)).toEqual([
-      "41 分钟后",
-      "1 小时后",
-      "4 小时 41 分后",
-      "1 天 1 小时后",
+    const noon = new Date(2027, 0, 1, 12).getTime();
+    const at = (minutes: number) => wait(noon + minutes * 60_000, noon);
+    expect([41, 60, 281, 605, 1410, 1440, 1499, 2879].map(at)).toEqual([
+      "41 分钟",
+      "1 小时",
+      "4 小时 41 分",
+      "10 小时",
+      "24 小时",
+      "1 天",
+      "1 天 1 小时",
+      "1 天 23 小时",
     ]);
+  });
+  it("counts days as the calendar does, so that they agree with the date", () => {
+    const from = new Date(2027, 0, 1, 23, 0).getTime();
+    const on = (d: number, h: number) =>
+      returns(new Date(2027, 0, d, h).toISOString(), from, "重置", true);
+    expect(on(2, 1)).toBe("2 小时后重置（明天 01:00）");
+    expect(on(3, 22)).toBe("1 天 23 小时后重置（1月3日 22:00）");
+    // Not a minute of "1 天" between two days and one day and 23 hours.
+    const start = new Date(2027, 0, 1).getTime();
+    expect(returns(new Date(start + 172_799_000).toISOString(), start)).toBe(
+      "1 天 23 小时后重置",
+    );
+    expect(on(4, 1)).toBe("3 天后重置（1月4日 01:00）");
+    expect(on(7, 5)).toBe("6 天后重置（1月7日 05:00）");
+    expect(returns(new Date(2027, 0, 1, 23, 40).toISOString(), from, "恢复", true)).toBe(
+      "40 分钟后恢复（23:40）",
+    );
   });
   it("stop everything once a shorter one is used up, but only for whom it is", () => {
     const out = (w: W, hours?: number) => ({

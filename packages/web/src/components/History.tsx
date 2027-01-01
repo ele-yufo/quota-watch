@@ -15,6 +15,7 @@ export function History({
   w,
   now,
   month,
+  refill,
   spent,
   stale,
   recall,
@@ -23,6 +24,8 @@ export function History({
   w: LatestSnapshot;
   now: number;
   month?: Pace;
+  /** When a balance is filled up again. */
+  refill?: number;
   /** Too little left to do anything with. */
   spent?: boolean;
   /** The readings are out of date: nothing is foretold from them. */
@@ -89,7 +92,7 @@ export function History({
     .slice(1)
     .map((own) => own[0][0])
     .filter((t) => t > first);
-  const words = foretell(o, w, now) ?? (spent && !stale && left > 0 ? "几乎用完" : null);
+  const words = foretell(o, w, now, true, refill) ?? (spent && !stale && left > 0 ? "几乎用完" : null);
   const step = (last - first) / 4;
   return (
     <div className="trend">
